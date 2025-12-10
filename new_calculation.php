@@ -27,10 +27,74 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     
     if (isset($_POST['add_to_quotation'])) {
         $calculationData = json_decode($_POST['calculation_data'], true);
+        if (empty($calculationData)) {
+            echo json_encode(['success' => false, 'message' => 'Invalid calculation data']);
+            exit;
+        }
+        
+        // Set client and company in session if provided
         if (!empty($calculationData['client_id'])) {
             $_SESSION['selected_client_id'] = $calculationData['client_id'];
         }
+        if (!empty($calculationData['company_id'])) {
+            $_SESSION['selected_company_id'] = $calculationData['company_id'];
+        }
+        
+        // Ensure required fields are present
+        if (empty($calculationData['window_type']) || empty($calculationData['amount'])) {
+            echo json_encode(['success' => false, 'message' => 'Missing required calculation fields']);
+            exit;
+        }
+        
+        // Check for duplicate items before adding
+        // A duplicate is identified by: window_type + height + width + quantity (description is derived, so not used)
+        $isDuplicate = false;
+        if (!empty($_SESSION['quotation_items'])) {
+            foreach ($_SESSION['quotation_items'] as $existingItem) {
+                // Compare window type (exact match)
+                $sameWindowType = isset($existingItem['window_type']) && isset($calculationData['window_type']) && 
+                                  trim($existingItem['window_type']) === trim($calculationData['window_type']);
+                
+                // Compare height (with tolerance for floating point)
+                $sameHeight = false;
+                if (isset($existingItem['height']) && isset($calculationData['height'])) {
+                    $heightDiff = abs((float)$existingItem['height'] - (float)$calculationData['height']);
+                    $sameHeight = $heightDiff < 0.01; // Allow 0.01 tolerance
+                }
+                
+                // Compare width (with tolerance for floating point)
+                $sameWidth = false;
+                if (isset($existingItem['width']) && isset($calculationData['width'])) {
+                    $widthDiff = abs((float)$existingItem['width'] - (float)$calculationData['width']);
+                    $sameWidth = $widthDiff < 0.01; // Allow 0.01 tolerance
+                }
+                
+                // Compare quantity (exact match)
+                $sameQuantity = isset($existingItem['quantity']) && isset($calculationData['quantity']) && 
+                                (int)$existingItem['quantity'] === (int)$calculationData['quantity'];
+                
+                // If all core fields match, it's a duplicate (don't check description as it's derived)
+                if ($sameWindowType && $sameHeight && $sameWidth && $sameQuantity) {
+                    $isDuplicate = true;
+                    break;
+                }
+            }
+        }
+        
+        if ($isDuplicate) {
+            echo json_encode([
+                'success' => false, 
+                'message' => 'This item is already in the quotation!',
+                'is_duplicate' => true,
+                'quotation_count' => count($_SESSION['quotation_items']),
+                'total_cost' => calculateTotalCost()
+            ]);
+            exit;
+        }
+        
+        // Add to quotation items session
         $_SESSION['quotation_items'][] = $calculationData;
+        
         echo json_encode([
             'success' => true, 
             'message' => 'Added to quotation!',
@@ -68,7 +132,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     
     if (isset($_POST['go_to_quotation'])) {
         if (!empty($_SESSION['quotation_items'])) {
-            echo json_encode(['success' => true, 'redirect' => '/decore/Pages/quotations.php']);
+            echo json_encode(['success' => true, 'redirect' => '/decor/Pages/quotations.php']);
             exit;
         }
         echo json_encode(['success' => false, 'message' => 'No items in quotation']);
@@ -167,6 +231,17 @@ require_once 'db.php';
             width: 100%;
             z-index: 1000;
             background: white;
+        }
+        /* Fix modal backdrop issue */
+        .modal-backdrop {
+            z-index: 1040;
+        }
+        .modal {
+            z-index: 1050;
+        }
+        body.modal-open {
+            overflow: hidden;
+            padding-right: 0 !important;
         }
         .client-dropdown-container.show {
             display: block;
@@ -567,7 +642,7 @@ require_once 'db.php';
                 </div>
 
                 <div class="col-md-2 d-flex align-items-end">
-                    <button class="btn btn-outline-primary w-100" data-bs-toggle="modal" data-bs-target="#addClientModal">
+                    <button class="btn btn-outline-primary w-100" id="openAddClientModal" type="button">
                         <i class="fas fa-plus me-1"></i> New Client
                     </button>
                 </div>
@@ -589,11 +664,12 @@ require_once 'db.php';
 </div>
 
 <!-- Add Client Modal -->
-<div class="modal fade" id="addClientModal" tabindex="-1" aria-hidden="true">
-    <div class="modal-dialog">
-        <form id="addClientForm" class="modal-content">
+<div class="modal fade" id="addClientModal" tabindex="-1" aria-labelledby="addClientModalLabel" aria-hidden="true">
+    <div class="modal-dialog modal-dialog-centered">
+        <div class="modal-content">
+            <form id="addClientForm">
             <div class="modal-header">
-                <h5 class="modal-title">Add New Client</h5>
+                    <h5 class="modal-title" id="addClientModalLabel">Add New Client</h5>
                 <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
             </div>
             <div class="modal-body">
@@ -616,11 +692,13 @@ require_once 'db.php';
                 <button type="submit" class="btn btn-primary">Save Client</button>
             </div>
         </form>
+        </div>
     </div>
 </div>
 
 <!-- Scripts -->
 <script src="https://code.jquery.com/jquery-3.6.0.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js"></script>
 <script>
 $(document).ready(function () {
     const productSubTypes = {
@@ -650,63 +728,103 @@ $(document).ready(function () {
     function setupEventListeners() {
         // Start new calculation session
         $('#startNewCalculation').click(function() {
-            $.ajax({
-                url: 'new_calculation.php',
-                type: 'POST',
-                data: { start_new_calculation: true },
-                dataType: 'json'
-            })
-            .done(function(response) {
-                if (response.success) {
-                    showSessionPopup(response.message);
-                    // Reset and enable all form fields
-                    $('#companySelect').val('').prop('disabled', false);
-                    $('#productTypeSelect').val('').prop('disabled', true);
-                    $('#productSubTypeSelect').val('').prop('disabled', true);
-                    $('#clientSearchInput').val('').prop('disabled', true);
-                    $('#clientSelect').val('');
-                    $('#calculatorDisplayArea').html('<div class="alert alert-info">Please select company, product type, and client to begin calculation.</div>');
-                    $('#calculationsContainer').empty();
-                    $('#calculatorForm').show();
-                    $('.alert-success').show();
-                    $('#goToQuotationBtn, #clearQuotationBtn').hide();
-                    $('#quotationSummary').hide();
-                }
-            })
-            .fail(function() {
-                showToast('Error starting new calculation', 'danger');
-            });
+            // Immediate UI feedback
+            const $btn = $(this);
+            $btn.prop('disabled', true).text('Starting...');
+            
+            // Defer heavy operations to avoid blocking UI
+            setTimeout(() => {
+                $.ajax({
+                    url: 'new_calculation.php',
+                    type: 'POST',
+                    data: { start_new_calculation: true },
+                    dataType: 'json'
+                })
+                .done(function(response) {
+                    if (response.success) {
+                        showSessionPopup(response.message);
+                        // Reset and enable all form fields
+                        $('#companySelect').val('').prop('disabled', false);
+                        $('#productTypeSelect').val('').prop('disabled', true);
+                        $('#productSubTypeSelect').val('').prop('disabled', true);
+                        $('#clientSearchInput').val('').prop('disabled', true);
+                        $('#clientSelect').val('');
+                        $('#calculatorDisplayArea').html('<div class="alert alert-info">Please select company, product type, and client to begin calculation.</div>');
+                        $('#calculationsContainer').empty();
+                        $('#calculatorForm').show();
+                        $('.alert-success').show();
+                        $('#goToQuotationBtn, #clearQuotationBtn').hide();
+                        $('#quotationSummary').hide();
+                    }
+                    // Re-enable button
+                    $btn.prop('disabled', false).text('Start New Calculation');
+                })
+                .fail(function() {
+                    showToast('Error starting new calculation', 'danger');
+                    // Re-enable button
+                    $btn.prop('disabled', false).text('Start New Calculation');
+                });
+            }, 10);
         });
 
         // Company select change
         $('#companySelect').change(function () {
             const companyId = $(this).val();
             if (companyId) {
-                $.post('set_selected_company.php', { company_id: companyId });
+                // Immediate UI feedback
                 $('#productTypeSelect').prop('disabled', false);
+                $('#clientSelect').html('<option value="">Loading clients...</option>');
                 
-                $.get('ajax_get_clients.php?company_id=' + companyId, function (clients) {
-                    const $clientSelect = $('#clientSelect');
-                    $clientSelect.empty().append('<option value="">-- Select Client --</option>');
+                // Defer heavy operations
+                setTimeout(() => {
+                    $.post('set_selected_company.php', { company_id: companyId });
                     
-                    allClients = clients;
-                    if (clients.length > 0) {
-                        clients.forEach(client => {
-                            $clientSelect.append(`<option value="${client.id}">${client.name}</option>`);
-                        });
-                        $('#clientSearchInput').prop('disabled', false);
-                    } else {
-                        $clientSelect.append('<option value="">No clients found</option>');
-                        $('#clientSearchInput').prop('disabled', true);
-                    }
-                    
-                    $('#modalCompanyId').val(companyId);
-                }, 'json');
+                    $.get('ajax_get_clients.php?company_id=' + companyId, function (clients) {
+                        const $clientSelect = $('#clientSelect');
+                        $clientSelect.empty().append('<option value="">-- Select Client --</option>');
+                        
+                        allClients = clients;
+                        if (clients.length > 0) {
+                            clients.forEach(client => {
+                                $clientSelect.append(`<option value="${client.id}">${client.name}</option>`);
+                            });
+                            $('#clientSearchInput').prop('disabled', false);
+                        } else {
+                            $clientSelect.append('<option value="">No clients found</option>');
+                            $('#clientSearchInput').prop('disabled', true);
+                        }
+                        
+                        $('#modalCompanyId').val(companyId);
+                    }, 'json');
+                }, 10);
             } else {
                 $('#productTypeSelect, #productSubTypeSelect').val('').prop('disabled', true);
                 $('#clientSearchInput').val('').prop('disabled', true);
                 $('#clientSelect').val('');
                 $('#calculatorDisplayArea').html('<div class="alert alert-info">Please select company, product type, and client to begin calculation.</div>');
+            }
+        });
+
+        // Open Add Client Modal button
+        $('#openAddClientModal').click(function() {
+            const companyId = $('#companySelect').val();
+            if (!companyId) {
+                showToast('Please select a company first', 'warning');
+                return;
+            }
+            $('#modalCompanyId').val(companyId);
+            const modalElement = document.getElementById('addClientModal');
+            if (modalElement) {
+                // Check if modal instance already exists
+                let modal = bootstrap.Modal.getInstance(modalElement);
+                if (!modal) {
+                    modal = new bootstrap.Modal(modalElement, {
+                        backdrop: true,
+                        keyboard: true,
+                        focus: true
+                    });
+                }
+                modal.show();
             }
         });
 
@@ -733,10 +851,22 @@ $(document).ready(function () {
             const clientId = $('#clientSelect').val();
 
             if (companyId && productType && subType && clientId) {
+                // Clean up any existing calculator event listeners before loading new calculator
+                if (window.calculatorButtonHandler) {
+                    document.removeEventListener('click', window.calculatorButtonHandler);
+                    delete window.calculatorButtonHandler;
+                }
+                
                 $('#calculatorDisplayArea').html('<div class="text-center py-4"><i class="fas fa-spinner fa-spin"></i> Loading calculator...</div>');
                 $.get(`ajax_get_calculator.php?company_id=${companyId}&product_type=${productType}&sub_type=${subType}&client_id=${clientId}`, 
                     function (calculatorHtml) {
                         try {
+                            // Clean up again before injecting new HTML
+                            if (window.calculatorButtonHandler) {
+                                document.removeEventListener('click', window.calculatorButtonHandler);
+                                delete window.calculatorButtonHandler;
+                            }
+                            
                             $('#calculatorDisplayArea').html(calculatorHtml);
                             setupAddToQuotationListener();
                         } catch (e) {
@@ -786,7 +916,14 @@ $(document).ready(function () {
                             $('#clientSearchInput').val(clients.find(c => c.id == response.clientId).name);
                         }
                         
-                        $('#addClientModal').modal('hide');
+                        // Properly close modal using Bootstrap 5 API
+                        const modalElement = document.getElementById('addClientModal');
+                        if (modalElement) {
+                            const modalInstance = bootstrap.Modal.getInstance(modalElement);
+                            if (modalInstance) {
+                                modalInstance.hide();
+                            }
+                        }
                         $form[0].reset();
                     }, 'json');
                 } else {
@@ -801,6 +938,33 @@ $(document).ready(function () {
                 $submitBtn.prop('disabled', false).html(originalBtnText);
             });
         });
+        
+        // Ensure modal backdrop is properly handled
+        const addClientModal = document.getElementById('addClientModal');
+        if (addClientModal) {
+            addClientModal.addEventListener('hidden.bs.modal', function () {
+                // Remove any lingering backdrop
+                const backdrops = document.querySelectorAll('.modal-backdrop');
+                backdrops.forEach(backdrop => backdrop.remove());
+                document.body.classList.remove('modal-open');
+                document.body.style.paddingRight = '';
+                document.body.style.overflow = '';
+            });
+            
+            addClientModal.addEventListener('show.bs.modal', function () {
+                // Ensure company is selected
+                const companyId = $('#companySelect').val();
+                if (!companyId) {
+                    showToast('Please select a company first', 'warning');
+                    const modalInstance = bootstrap.Modal.getInstance(addClientModal);
+                    if (modalInstance) {
+                        modalInstance.hide();
+                    }
+                    return false;
+                }
+                $('#modalCompanyId').val(companyId);
+            });
+        }
     }
 
     // Setup client search functionality
@@ -993,8 +1157,15 @@ $(document).ready(function () {
         $('#calculatorDisplayArea').html('<div class="alert alert-info">Please select product type to begin next calculation.</div>');
     }
 
-    // Show toast notification
-    function showToast(message, type = 'success') {
+
+    // Initialize the system
+    init();
+});
+
+// Global showToast function
+function showToast(message, type = 'success') {
+    // Use requestAnimationFrame for better performance
+    requestAnimationFrame(() => {
         const toast = $(`
             <div class="toast-container position-fixed top-0 end-0 p-3">
                 <div class="toast align-items-center text-white bg-${type} border-0" role="alert" aria-live="assertive" aria-atomic="true">
@@ -1013,11 +1184,8 @@ $(document).ready(function () {
         setTimeout(() => {
             toast.fadeOut(500, () => toast.remove());
         }, 3000);
-    }
-
-    // Initialize the system
-    init();
-});
+    });
+}
 
 // Global functions for quotation management
 function removeQuotationItem(index) {
@@ -1125,17 +1293,20 @@ setTimeout(() => {
 }, 3000);
 
 function showSessionPopup(message) {
-    const popup = $(
-        `<div class="session-popup custom-popup-animation" style="position:fixed;top:70px;right:30px;z-index:2000;background:#007bff;color:#fff;padding:10px 20px;border-radius:6px;box-shadow:0 4px 16px rgba(0,0,0,0.15);font-size:1em;display:none;">
-            <i class='fas fa-check-circle me-2'></i> ${message}
-        </div>`
-    );
-    $('body').append(popup);
-    popup.fadeIn(200);
-    setTimeout(() => {
-        popup.addClass('custom-popup-hide');
-        setTimeout(() => popup.remove(), 700);
-    }, 2200);
+    // Use requestAnimationFrame for better performance
+    requestAnimationFrame(() => {
+        const popup = $(
+            `<div class="session-popup custom-popup-animation" style="position:fixed;top:70px;right:30px;z-index:2000;background:#007bff;color:#fff;padding:10px 20px;border-radius:6px;box-shadow:0 4px 16px rgba(0,0,0,0.15);font-size:1em;display:none;">
+                <i class='fas fa-check-circle me-2'></i> ${message}
+            </div>`
+        );
+        $('body').append(popup);
+        popup.fadeIn(200);
+        setTimeout(() => {
+            popup.addClass('custom-popup-hide');
+            setTimeout(() => popup.remove(), 700);
+        }, 2200);
+    });
 }
 </script>
 </body>

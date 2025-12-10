@@ -221,8 +221,8 @@ if (isset($_GET['quotation_id'])) {
     'burshi_length', 'locks', 'dummy', 'boofer', 'stopper', 'double_wheel', 'net_wheel', 'sada_screw', 'fitting_screw', 'self_screw', 'rawal_plug',
     'silicon_white', 'hole_caps', 'water_caps', 'material_cost', 'hardware_cost', 'glass_cost', 'total_cost', 'created_at', 'updated_at'
   ];
-  // Fetch client and company info for header
-  $stmt = $conn->prepare("SELECT q.quotation_number, q.date, q.created_at, c.name AS client_name, c.phone AS client_phone, c.address AS client_address, co.name AS company_name FROM quotations q INNER JOIN clients c ON q.client_id = c.id INNER JOIN companies co ON q.company_id = co.id WHERE q.id = ? LIMIT 1");
+  // Fetch client and company info for header - ensure proper company_id matching
+  $stmt = $conn->prepare("SELECT q.quotation_number, q.date, q.created_at, c.name AS client_name, c.phone AS client_phone, c.address AS client_address, co.name AS company_name FROM quotations q INNER JOIN clients c ON q.client_id = c.id AND q.company_id = c.company_id INNER JOIN companies co ON q.company_id = co.id WHERE q.id = ? LIMIT 1");
   $stmt->bind_param("i", $quotation_id);
   $stmt->execute();
   $stmt->bind_result($quotation_number, $quotation_date, $created_at, $client_name, $client_phone, $client_address, $company_name);

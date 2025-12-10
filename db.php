@@ -2,7 +2,7 @@
 $host = "localhost"; // or the actual host provided by your hosting service
 $user = "root";
 $password = "";
-$dbname = "u515862593_invoice"; // match the full database name if needed
+$dbname = "invoice"; // match the full database name if needed
 
 $conn = new mysqli($host, $user, $password, $dbname);
 

@@ -85,28 +85,11 @@
                             <h5 class="mb-0"><i class="fas fa-book me-2"></i> Supplier Ledger</h5>
                         </div>
                         <div class="card-body p-3 p-md-4" id="supplier-ledger">
-                            <div class="row g-3 mb-3 mb-md-4"> <!-- Grid gap -->
-                                <div class="col-md-4">
-                                    <select class="form-select form-select-sm">
-                                        <option selected disabled>Select Supplier</option>
-                                    </select>
+                            <div class="text-center py-4 py-md-5">
+                                <div class="spinner-border text-purple" role="status">
+                                    <span class="visually-hidden">Loading...</span>
                                 </div>
-                                <div class="col-md-4">
-                                    <input type="date" class="form-control form-control-sm">
-                                </div>
-                                <div class="col-md-2">
-                                    <button class="btn btn-purple w-100 btn-sm">
-                                        <i class="fas fa-filter me-1"></i> Filter
-                                    </button>
-                                </div>
-                            </div>
-                            <div class="table-responsive">
-                                <div class="text-center py-4 py-md-5">
-                                    <div class="spinner-border text-purple" role="status">
-                                        <span class="visually-hidden">Loading...</span>
-                                    </div>
-                                    <p class="mt-3 mb-0 text-muted">Please select a supplier</p>
-                                </div>
+                                <p class="mt-3 mb-0 text-muted">Loading supplier ledger...</p>
                             </div>
                         </div>
                     </div>

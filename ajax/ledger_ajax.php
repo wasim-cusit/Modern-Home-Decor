@@ -1,11 +1,17 @@
 <?php
 session_start();
 header('Content-Type: application/json');
-require_once '../db.php'; // Add DB connection
-// TODO: Include DB connection and CSRF check
+require_once '../db.php';
 
 $action = isset($_POST['action']) ? $_POST['action'] : '';
 $response = ['status' => 'error', 'message' => 'Invalid request'];
+
+// Check database connection
+if (!$conn) {
+    $response = ['status' => 'error', 'message' => 'Database connection failed'];
+    echo json_encode($response);
+    exit;
+}
 
 switch ($action) {
     case 'get_ledger':
@@ -15,9 +21,19 @@ switch ($action) {
             break;
         }
         $ledger = [];
-        $result = $conn->query("SELECT date, description, debit, credit, balance, related_purchase_id, created_at FROM supplier_ledger WHERE supplier_id = $supplier_id ORDER BY date ASC, ledger_id ASC");
+        // Only show ledger entries that have valid related purchases or are standalone entries
+        $result = $conn->query("SELECT sl.date, sl.description, sl.debit, sl.credit, sl.balance, sl.related_purchase_id, sl.created_at 
+                               FROM supplier_ledger sl 
+                               WHERE sl.supplier_id = $supplier_id 
+                               AND (sl.related_purchase_id IS NULL OR sl.related_purchase_id IN (SELECT purchase_id FROM purchases))
+                               ORDER BY sl.date ASC, sl.ledger_id ASC");
         if ($result && $result->num_rows > 0) {
             while ($row = $result->fetch_assoc()) {
+                // Format date for display
+                if (!empty($row['date'])) {
+                    $dateObj = new DateTime($row['date']);
+                    $row['date'] = $dateObj->format('d M Y');
+                }
                 $ledger[] = $row;
             }
         }

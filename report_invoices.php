@@ -30,15 +30,17 @@ $company_filter = isset($_GET['company']) ? (int)$_GET['company'] : 0;
 $date_from = isset($_GET['date_from']) ? $conn->real_escape_string($_GET['date_from']) : '';
 $date_to = isset($_GET['date_to']) ? $conn->real_escape_string($_GET['date_to']) : '';
 
-// Base SQL query
+// Base SQL query - ensure proper company_id matching
 $sql = "
     SELECT 
         q.*, 
         c.name AS client_name, 
+        c.phone AS client_phone,
+        c.address AS client_address,
         co.name AS company_name,
         COUNT(*) OVER() AS total_count
     FROM quotations q
-    INNER JOIN clients c ON q.client_id = c.id
+    INNER JOIN clients c ON q.client_id = c.id AND q.company_id = c.company_id
     INNER JOIN companies co ON q.company_id = co.id
 ";
 
@@ -430,7 +432,7 @@ $total_pages = ceil($total_count / $per_page);
                                     <i class="fas fa-trash-alt"></i> Delete
                                 </a>
                                 <a href="Pages/quotations.php?quotation_id=<?= $quote['id'] ?>" class="btn btn-info" target="_blank" style="margin-left: 5px;">View/Print</a>
-                                <a href="Pages/view_quotation.php?quotation_id=<?= $quote['id'] ?>" class="btn btn-success btn-calc" target="_blank" style="margin-left: 5px;">View Calculation</a>
+                                <a href="Pages/view_quotation_standalone.php?quotation_id=<?= $quote['id'] ?>" class="btn btn-success btn-calc" target="_blank" style="margin-left: 5px;">View Calculation</a>
                             </td>
                         </tr>
                     <?php endforeach; ?>

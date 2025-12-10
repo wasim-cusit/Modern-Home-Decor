@@ -2,34 +2,70 @@
 error_reporting(E_ALL);
 ini_set('display_errors', 1);
 if (session_status() === PHP_SESSION_NONE) {
-    session_start();
+  session_start();
 }
 
-require_once(__DIR__ . '/../db.php');
 require_once(__DIR__ . '/../quotation_handler.php');
+require_once(__DIR__ . '/../db.php');
 
-// Get parameters from session (set by ajax_get_calculator.php)
-$company_id = (int)($_SESSION['calculation_company_id'] ?? 0);
-$product_type = $_SESSION['calculation_product_type'] ?? '';
-$sub_type = $_SESSION['calculation_sub_type'] ?? '';
-$client_id = (int)($_SESSION['calculation_client_id'] ?? 0);
+// Debug output
+echo "<!-- Session: " . print_r($_SESSION, true) . " -->";
+echo "<!-- GET: " . print_r($_GET, true) . " -->";
 
-// Validate parameters
-if (!$company_id || !$client_id) {
-    die('<div class="alert alert-danger">Missing required parameters</div>');
+// Check if required parameters are passed via GET
+$required_params = ['company_id', 'product_type', 'sub_type', 'client_id'];
+foreach ($required_params as $param) {
+  if (!isset($_GET[$param])) {
+    die('<div class="alert alert-danger">Missing required parameter: ' . $param . '</div>');
+  }
+}
+
+$company_id = (int)$_GET['company_id'];
+$product_type = $_GET['product_type'];
+$sub_type = $_GET['sub_type'] ?? '';
+$client_id = isset($_GET['client_id']) ? (int)$_GET['client_id'] : 0;
+
+// Set client ID in JavaScript scope
+echo "<script>window.currentClientId = $client_id; window.currentCompanyId = $company_id;</script>";
+
+// If no client is selected, redirect to quotations page for client selection
+if ($client_id == 0) {
+    echo '<div class="alert alert-warning mb-4">
+        <h5><i class="fas fa-exclamation-triangle me-2"></i>Client Selection Required</h5>
+        <p>Please select a client before using the calculator.</p>
+        <div class="d-flex gap-2">
+            <a href="index.php?page=quotation" class="btn btn-primary">
+                <i class="fas fa-user me-1"></i>Select Client
+            </a>
+            <a href="index.php?page=new_calculation" class="btn btn-outline-primary">
+                <i class="fas fa-calculator me-1"></i>New Calculation
+            </a>
+        </div>
+    </div>';
+    
+    // Don't show the calculator interface if no client is selected
+    echo '<script>document.addEventListener("DOMContentLoaded", function() {
+        // Hide the calculator form
+        const calculatorForm = document.querySelector(".calculator-form");
+        if (calculatorForm) {
+            calculatorForm.style.display = "none";
+        }
+    });</script>';
 }
 
 // Database connection
 try {
+  // Only verify client if one is selected
+  if ($client_id > 0) {
     // Verify client belongs to selected company
     $stmt = $conn->prepare("SELECT id, name FROM clients WHERE id = ? AND company_id = ?");
     if (!$stmt) {
-        throw new Exception("Prepare failed: " . $conn->error);
+      throw new Exception("Prepare failed: " . $conn->error);
     }
 
     $stmt->bind_param("ii", $client_id, $company_id);
     if (!$stmt->execute()) {
-        throw new Exception("Execute failed: " . $stmt->error);
+      throw new Exception("Execute failed: " . $stmt->error);
     }
 
     $result = $stmt->get_result();
@@ -37,74 +73,80 @@ try {
     $stmt->close();
 
     if (!$client) {
-        throw new Exception("Client not found or doesn't belong to selected company");
+      throw new Exception("Client not found or doesn't belong to selected company");
     }
+  } else {
+    $client = ['name' => 'No client selected'];
+  }
 
-    // Fetch all prices
-    $prices = ['materials' => [], 'hardware' => [], 'additional' => []];
+  // Fetch all prices
+  $prices = ['materials' => [], 'hardware' => [], 'additional' => []];
 
-    // Fetch material prices
-    $stmt = $conn->prepare("SELECT name, price_per_foot FROM materials WHERE company_id = ?");
-    if ($stmt) {
-        $stmt->bind_param("i", $company_id);
-        if ($stmt->execute()) {
-            $result = $stmt->get_result();
-            while ($row = $result->fetch_assoc()) {
-                $prices['materials'][$row['name']] = $row['price_per_foot'];
-                $prices['additional'][$row['name']] = $row['price_per_foot'];
-            }
-        }
-        $stmt->close();
+  // Fetch material prices
+  $stmt = $conn->prepare("SELECT name, price_per_foot FROM materials WHERE company_id = ?");
+  if ($stmt) {
+    $stmt->bind_param("i", $company_id);
+    if ($stmt->execute()) {
+      $result = $stmt->get_result();
+      while ($row = $result->fetch_assoc()) {
+        $prices['materials'][$row['name']] = $row['price_per_foot'];
+        $prices['additional'][$row['name']] = $row['price_per_foot'];
+      }
     }
+    $stmt->close();
+  }
 
-    // Fetch hardware prices
-    $stmt = $conn->prepare("SELECT name, price FROM hardware WHERE company_id = ?");
-    if ($stmt) {
-        $stmt->bind_param("i", $company_id);
-        if ($stmt->execute()) {
-            $result = $stmt->get_result();
-            while ($row = $result->fetch_assoc()) {
-                $prices['hardware'][$row['name']] = $row['price'];
-            }
-        }
-        $stmt->close();
+  // Fetch hardware prices
+  $stmt = $conn->prepare("SELECT name, price FROM hardware WHERE company_id = ?");
+  if ($stmt) {
+    $stmt->bind_param("i", $company_id);
+    if ($stmt->execute()) {
+      $result = $stmt->get_result();
+      while ($row = $result->fetch_assoc()) {
+        $prices['hardware'][$row['name']] = $row['price'];
+      }
     }
+    $stmt->close();
+  }
 
-    // Default glass price
-    $glass_price_per_sqft = 200;
-    $conn->close();
-
+  // Default glass price
+  $glass_price_per_sqft = 200;
+  $conn->close();
 } catch (Exception $e) {
-    die('<div class="alert alert-danger">Error: ' . $e->getMessage() . '</div>');
+  die('<div class="alert alert-danger">Error: ' . $e->getMessage() . '</div>');
 }
 ?>
+
 <!DOCTYPE html>
 <html lang="en">
+
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>3PSL Window Calculator</title>
   <link rel="icon" type="image/x-icon" href="./logo/mod.jpg">
-  <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">
-  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.0.0/css/all.min.css"/>
-  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/animate.css/4.1.1/animate.min.css"/>
+  <!-- <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet"> -->
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.0.0/css/all.min.css" />
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/animate.css/4.1.1/animate.min.css" />
   <style>
     body {
       background: linear-gradient(135deg, #f5f7fa 0%, #c3cfe2 100%);
       min-height: 100vh;
-      padding-left: 0 !important;
-      padding-right: 0 !important;
+      padding: 30px 0;
     }
     .calculator-container {
       background: white;
+      /* You can increase or decrease the max-width below to control the form width */
+      max-width: 1600px;
+      margin: 20px auto;
       border-radius: 15px;
       box-shadow: 0 10px 30px rgba(0,0,0,0.1);
       overflow: hidden;
       transition: all 0.3s ease;
-      margin: 20px 0;
-      max-width: 1600px;
-      margin-left: auto;
-      margin-right: auto;
+    }
+    .calculator-container:hover {
+      box-shadow: 0 15px 35px rgba(0,0,0,0.15);
+      transform: translateY(-5px);
     }
     .calculator-header {
       background: linear-gradient(to right, #4b6cb7, #182848);
@@ -123,9 +165,6 @@ try {
       border-color: #4b6cb7;
       box-shadow: 0 0 0 0.25rem rgba(75, 108, 183, 0.25);
     }
-    .input-group-unit {
-      width: 90px;
-    }
     .btn-calculate {
       background: linear-gradient(to right, #4b6cb7, #182848);
       border: none;
@@ -137,6 +176,10 @@ try {
       border-radius: 8px;
       transition: all 0.3s;
       min-width: 120px;
+      width: 100%;
+    }
+    .btn-calculate.pulse {
+      animation: pulse 2s infinite;
     }
     .btn-calculate:hover {
       transform: translateY(-2px);
@@ -155,7 +198,7 @@ try {
     }
     .results-grid {
       display: grid;
-      grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
+      grid-template-columns: repeat(3, 1fr);
       gap: 20px;
     }
     .result-card {
@@ -204,12 +247,67 @@ try {
       font-size: 18px;
       color: #182848;
     }
+    .sketch-container {
+      margin-top: 30px;
+      padding: 20px;
+      background: #f8f9fa;
+      border-radius: 10px;
+      animation: fadeInUp 0.6s ease-out;
+      position: relative;
+      text-align: center;
+    }
+    .door-image, .window-image {
+      max-width: 100%;
+      height: auto;
+      border: 1px solid #ddd;
+      border-radius: 8px;
+    }
+    .dimension-label {
+      position: absolute;
+      font-weight: bold;
+      color: #182848;
+      background: rgba(255,255,255,0.8);
+      padding: 2px 5px;
+      border-radius: 3px;
+    }
+    .width-label {
+      top: -12px;
+      left: 50%;
+      transform: translateX(-50%);
+    }
+    .height-label {
+      right: 50px;
+      top: 50%;
+      transform: translateY(-50%) rotate(-90deg);
+      transform-origin: right center;
+    }
+    @keyframes fadeIn {
+      from { opacity: 0; transform: translateY(10px); }
+      to { opacity: 1; transform: translateY(0); }
+    }
+    @keyframes fadeInUp {
+      from { opacity: 0; transform: translateY(20px); }
+      to { opacity: 1; transform: translateY(0); }
+    }
+    .pulse {
+      animation: pulse 2s infinite;
+    }
+    @keyframes pulse {
+      0% { transform: scale(1); }
+      50% { transform: scale(1.05); }
+      100% { transform: scale(1); }
+    }
+    .no-length {
+      color: #999;
+    }
+    .input-group-unit {
+      width: 90px;
+    }
     .quotation-buttons {
-      display: flex;
-      justify-content: center;
-      gap: 10px;
-      flex-wrap: wrap;
       margin-top: 20px;
+      display: flex;
+      gap: 10px;
+      justify-content: center;
     }
     
     /* Multi-input styles */
@@ -263,26 +361,20 @@ try {
       width: 24px;
       height: 24px;
       display: flex;
-      align-items: center;
+          align-items: center;
       justify-content: center;
       font-size: 12px;
       font-weight: bold;
-    }
+      }
     
-    @media (max-width: 768px) {
-      .calculator-container {
-        margin: 10px;
-      }
-      .quotation-buttons {
-        flex-direction: column;
-        align-items: center;
-      }
+    @media (max-width: 992px) {
       .results-grid {
-        grid-template-columns: 1fr;
+          grid-template-columns: 1fr;
       }
     }
   </style>
 </head>
+
 <body>
   <div class="container">
     <div class="row justify-content-center">
@@ -290,7 +382,7 @@ try {
         <div class="calculator-container animate__animated animate__fadeIn">
           <div class="calculator-header text-center">
             <h2 class="animate__animated animate__fadeInDown">3PSL Window Calculator</h2>
-            <p class="mb-0 animate__animated animate__fadeInUp animate__delay-1s">Calculate materials and costs</p>
+            <p class="mb-0 animate__animated animate__fadeInUp animate__delay-1s">Calculate materials and costs for 3PSL Windows</p>
           </div>
           <div class="p-4">
             <form id="windowCalcForm" autocomplete="off">
@@ -298,35 +390,36 @@ try {
                 <!-- First calculation input set -->
                 <div class="calculation-input-set mb-4" data-set-id="1">
                   <div class="calculation-counter">1</div>
-                  <div class="row g-3 align-items-end">
+              <div class="row g-3 align-items-end">
                     <div class="col-md-3 mb-3">
                       <label class="form-label"><i class="fa-solid fa-arrows-left-right me-1"></i>Width</label>
-                      <div class="input-group">
+                  <div class="input-group">
                         <input type="number" class="form-control width-input" placeholder="Enter width" step="0.01" min="0.01">
                         <select class="form-select input-group-unit width-unit">
-                          <option value="ft">feet</option>
-                          <option value="in">inches</option>
-                          <option value="cm">centimeters</option>
-                          <option value="mm">millimeters</option>
-                        </select>
-                      </div>
-                    </div>
+                          
+                      <option value="feet">feet</option>
+                      <option value="mm">mm</option>
+                      <option value="cm">cm</option>
+                      <option value="inches">inches</option>
+                    </select>
+                  </div>
+                </div>
                     <div class="col-md-3 mb-3">
                       <label class="form-label"><i class="fa-solid fa-arrows-up-down me-1"></i>Height</label>
-                      <div class="input-group">
+                  <div class="input-group">
                         <input type="number" class="form-control height-input" placeholder="Enter height" step="0.01" min="0.01">
                         <select class="form-select input-group-unit height-unit">
-                          <option value="ft">feet</option>
-                          <option value="in">inches</option>
-                          <option value="cm">centimeters</option>
-                          <option value="mm">millimeters</option>
-                        </select>
-                      </div>
-                    </div>
-                    <div class="col-md-2 mb-3">
+                      <option value="feet">feet</option>
+                      <option value="mm">mm</option>
+                      <option value="cm">cm</option>
+                      <option value="inches">inches</option>
+                    </select>
+                  </div>
+                </div>
+                <div class="col-md-2 mb-3">
                       <label class="form-label"><i class="fa-solid fa-hashtag me-1"></i>Quantity</label>
                       <input type="number" class="form-control quantity-input" placeholder="Enter quantity" min="1" value="1">
-                    </div>
+                </div>
                     <div class="col-md-2 mb-3">
                       <button type="button" class="btn btn-danger btn-sm remove-calculation" style="display: none;">
                         <i class="fas fa-trash me-1"></i>Remove
@@ -350,6 +443,11 @@ try {
               </div>
             </form>
             <div class="results-container mt-4" id="output" style="display: none;"></div>
+            <div class="sketch-container" id="sketch" style="display: none;">
+              <img src="Pages/image/3psl.png" alt="3PSL Window diagram" class="window-image">
+              <div class="dimension-label width-label" id="widthLabel"></div>
+              <div class="dimension-label height-label" id="heightLabel"></div>
+            </div>
           </div>
         </div>
       </div>
@@ -357,45 +455,45 @@ try {
   </div>
 
   <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/js/bootstrap.bundle.min.js"></script>
-  
+
   <script>
-    // Set client and company IDs from PHP
-    window.currentClientId = <?php echo $client_id; ?>;
-    window.currentCompanyId = <?php echo $company_id; ?>;
-    
-    // Database prices from PHP
-    const prices = <?php echo json_encode($prices); ?>;
-    const glassPricePerSqft = <?php echo $glass_price_per_sqft; ?>;
-    
-    console.log('Prices loaded:', prices);
-    console.log('Glass price per sqft:', glassPricePerSqft);
+    // 3PSL Window Calculator - Scoped to avoid conflicts
+    (function() {
+      'use strict';
+      
+      // Set client and company IDs from PHP
+      window.currentClientId = <?php echo $client_id; ?>;
+      window.currentCompanyId = <?php echo $company_id; ?>;
+      
+      // Database prices from PHP - using unique variable names
+      const threePSLPrices = <?php echo json_encode($prices); ?>;
+      const threePSLGlassPricePerSqft = <?php echo $glass_price_per_sqft; ?>;
+      
+      console.log('3PSL Prices loaded:', threePSLPrices);
+      console.log('3PSL Glass price per sqft:', threePSLGlassPricePerSqft);
+      
+      // Initialize counters and guards (align with Full Door behavior)
+      let calculationSetCounter = 2;
+      let documentClickListenerBound = false;
     
     // Utility functions
-    function convertToFeet(value, unit) {
-      const conversions = {
-        'in': 12,
-        'cm': 30.48,
-        'mm': 304.8,
-        'ft': 1
-      };
-      return value / (conversions[unit] || 1);
+    function convertToMM(value, unit) {
+      switch(unit) {
+        case 'mm': return value;
+        case 'cm': return value * 10;
+        case 'inches': return value * 25.4;
+        case 'feet': return value * 304.8;
+        default: return value;
+      }
+    }
+    
+    function convertToFeet(mm) {
+      return mm / 304.8;
     }
     
     function formatCurrency(amount) {
       return 'Rs. ' + amount.toFixed(2).replace(/\d(?=(\d{3})+\.)/g, '$&,');
     }
-    
-    function formatUnit(value, unit) {
-      switch(unit) {
-        case 'in': return `${value} in`;
-        case 'cm': return `${value} cm`;
-        case 'mm': return `${value} mm`;
-        default: return `${value} ft`;
-      }
-    }
-    
-    // Add/Remove calculation input sets
-    let calculationSetCounter = 2;
     
     function addCalculationSet() {
       console.log('=== ADD CALCULATION SET CALLED ===');
@@ -419,10 +517,10 @@ try {
               <div class="input-group">
                 <input type="number" class="form-control width-input" placeholder="Enter width" step="0.01" min="0.01">
                 <select class="form-select input-group-unit width-unit">
-                  <option value="ft">feet</option>
-                  <option value="in">inches</option>
-                  <option value="cm">centimeters</option>
-                  <option value="mm">millimeters</option>
+                  <option value="feet">feet</option>
+                  <option value="mm">mm</option>
+                  <option value="cm">cm</option>
+                  <option value="inches">inches</option>
                 </select>
               </div>
             </div>
@@ -431,10 +529,10 @@ try {
               <div class="input-group">
                 <input type="number" class="form-control height-input" placeholder="Enter height" step="0.01" min="0.01">
                 <select class="form-select input-group-unit height-unit">
-                  <option value="ft">feet</option>
-                  <option value="in">inches</option>
-                  <option value="cm">centimeters</option>
-                  <option value="mm">millimeters</option>
+                  <option value="feet">feet</option>
+                  <option value="mm">mm</option>
+                  <option value="cm">cm</option>
+                  <option value="inches">inches</option>
                 </select>
               </div>
             </div>
@@ -473,7 +571,7 @@ try {
         console.error('Error adding calculation set:', error);
       }
     }
-    
+
     function removeCalculationSet(setElement) {
       console.log('=== REMOVE CALCULATION SET CALLED ===');
       setElement.remove();
@@ -561,435 +659,484 @@ try {
         </div>
       `;
     }
-    
-    // Main calculation function for 3PSL windows
+
+    // Main calculation function
     function calculate() {
-      console.log('Calculate function called');
+      console.log('=== CALCULATE FUNCTION CALLED ===');
       
-      // Get all calculation inputs
       const allInputs = getAllCalculationInputs();
-      console.log('All inputs:', allInputs);
       
       if (allInputs.length === 0) {
-        return showError("Please enter at least one set of dimensions");
+        return showError('Please enter at least one valid calculation');
       }
       
-      let allCalculations = [];
-      let grandTotalAll = 0;
-      let totalAreaAll = 0;
+      console.log('Processing', allInputs.length, 'calculations');
       
-      // Calculate for each input set
+      let allResults = '';
+      let totalGrandTotal = 0;
+      
       allInputs.forEach((input, index) => {
-        const heightValue = input.height;
-        const heightUnit = input.heightUnit;
-        const widthValue = input.width;
-        const widthUnit = input.widthUnit;
-        const quantity = input.quantity;
+        console.log(`Processing calculation ${index + 1}:`, input);
         
-        // Validate inputs
-        if (isNaN(heightValue) || heightValue <= 0) return showError(`Invalid height in calculation ${index + 1}`);
-        if (isNaN(widthValue) || widthValue <= 0) return showError(`Invalid width in calculation ${index + 1}`);
-        if (isNaN(quantity) || quantity < 1) return showError(`Invalid quantity in calculation ${index + 1}`);
+        // Convert to MM first, then to feet for calculations
+        const widthMM = convertToMM(input.width, input.widthUnit);
+        const heightMM = convertToMM(input.height, input.heightUnit);
+        const widthFt = convertToFeet(widthMM);
+        const heightFt = convertToFeet(heightMM);
         
-        // Convert to feet for calculations
-        const heightFt = convertToFeet(heightValue, heightUnit);
-        const widthFt = convertToFeet(widthValue, widthUnit);
+        console.log(`Converted dimensions: ${widthFt.toFixed(2)}ft x ${heightFt.toFixed(2)}ft`);
         
-        if (heightFt <= 0 || widthFt <= 0) return showError(`Height and width must be positive values in calculation ${index + 1}`);
-        
-        // 3PSL specific calculations
+        // 3PSL Window specific calculations (original logic)
         const perimeter = (heightFt + widthFt) * 2;
         const area = heightFt * widthFt;
-        const totalArea = area * quantity;
-        
-        // Material lengths (3PSL specific)
-        const frameLength = (perimeter / 19) * quantity;
-        const sashLength = frameLength * 1.8;
-        const netSashLength = sashLength / 2;
+        const totalArea = area * input.quantity;
+
+        // 3PSL Window material lengths
+        const frameLength = perimeter * input.quantity;
+        const sashLength = frameLength * 2; // 3PSL has 2 sashes
+        const netSashLength = sashLength * 0.5;
         const beadingLength = sashLength;
-        const interlockLength = sashLength / 3;
-        
-        // Material requirements
-        const steel = ((frameLength + sashLength + netSashLength) * 19) / 8;
-        const net = (totalArea / 3) * 2;
-        const netRubber = (netSashLength * 19) / 80;
-        const burshi = (widthFt * 4 + heightFt * 7) * quantity;
-        
+        const interlockLength = frameLength * 0.5;
+
+        // Material requirements (19ft lengths) - 3PSL specific
+        const steel = ((frameLength + sashLength + netSashLength) * 19 / 8).toFixed(2);
+        const netRubber = ((netSashLength * 19) / 80).toFixed(2);
+        const net = (totalArea / 2).toFixed(2);
+        const burshi = (heightFt * 7 * input.quantity).toFixed(2);
+
         // Calculate costs
-        const calculateCost = (length, material) => length * (prices.materials[material] || 0);
-        
-        const frameCost = calculateCost(frameLength * 19, 'Frame');
-        const sashCost = calculateCost(sashLength * 19, 'Sash');
-        const netSashCost = calculateCost(netSashLength * 19, 'Net Sash');
-        const beadingCost = calculateCost(beadingLength * 19, 'Beading');
-        const interlockCost = calculateCost(interlockLength * 19, 'Interlock');
-        
-        const steelCost = steel * (prices.additional['Steel'] || 0);
-        const netCost = net * (prices.additional['Net'] || 0);
-        const netRubberCost = netRubber * (prices.additional['Net Rubber'] || 0);
-        const burshiCost = burshi * (prices.additional['Burshi'] || 0);
-        
-        // Hardware calculations for 3PSL
+        const calculateCost = (length, material) => length * (threePSLPrices.materials[material] || 0);
+
+        const frameCost = calculateCost(frameLength, 'Frame');
+        const sashCost = calculateCost(sashLength, 'Sash');
+        const netSashCost = calculateCost(netSashLength, 'Net Sash');
+        const beadingCost = calculateCost(beadingLength, 'Beading');
+        const interlockCost = calculateCost(interlockLength, 'Interlock');
+
+        const steelCost = steel * (threePSLPrices.additional['Steel'] || 0);
+        const netCost = net * (threePSLPrices.additional['Net'] || 0);
+        const netRubberCost = netRubber * (threePSLPrices.additional['Net Rubber'] || 0);
+        const burshiCost = burshi * (threePSLPrices.additional['Burshi'] || 0);
+
+        // Glass calculation (3PSL Window specific)
+        const glassCost = totalArea * threePSLGlassPricePerSqft;
+
+        // Hardware calculations (3PSL Window specific)
         const hardwareItems = {
-          'Locks': quantity * 2,
-          'Dummy': quantity * 2,
-          'Boofer': quantity * 4,
-          'Stopper': quantity * 4,
-          'Double Wheel': quantity * 4,
-          'Net Wheel': quantity * 4
+          'Locks': input.quantity * 2, // 3PSL has 2 locks
+          'Dummy': input.quantity * 2,
+          'Boofer': input.quantity * 2,
+          'Stopper': input.quantity * 2,
+          'Double Wheel': input.quantity * 4, // 3PSL has 4 wheels
+          'Net Wheel': input.quantity * 2
         };
+
+        // Screws calculation based on window size (3PSL specific)
+        const windowSize = Math.min(heightFt, widthFt);
+        let fittingScrew, selfScrew;
         
-        // Screws and other items
+        if (windowSize <= 2) [fittingScrew, selfScrew] = [8, 25];
+        else if (windowSize <= 3) [fittingScrew, selfScrew] = [10, 50];
+        else if (windowSize <= 4) [fittingScrew, selfScrew] = [12, 75];
+        else if (windowSize <= 5) [fittingScrew, selfScrew] = [16, 100];
+        else [fittingScrew, selfScrew] = [20, 125];
+        
+        // Adjust for quantity
+        fittingScrew *= input.quantity;
+        selfScrew *= input.quantity;
+        
+        // Other hardware (3PSL specific)
         const otherHardware = {
-          'Fitting Screw': quantity * 30,
-          'Self Screw': quantity * 70,
-          'Sada Screw': quantity * 40,
-          'Rawal Plug': quantity * 30,
-          'Silicon White': quantity * 2,
-          'Hole Caps': quantity * 30,
-          'Water Caps': quantity * 2
+          'Sada Screw': 20 * input.quantity,
+          'Fitting Screw': fittingScrew,
+          'Self Screw': selfScrew,
+          'Rawal Plug': fittingScrew,
+          'Silicon White': input.quantity * 2,
+          'Hole Caps': fittingScrew,
+          'Water Caps': input.quantity * 2
         };
-        
+
         // Calculate hardware costs
         let totalHardwareCost = 0;
         const hardwareCosts = {};
-        
+
         [...Object.entries(hardwareItems), ...Object.entries(otherHardware)].forEach(([name, qty]) => {
-          const cost = qty * (prices.hardware[name] || 0);
+          const cost = qty * (threePSLPrices.hardware[name] || 0);
           hardwareCosts[name] = cost;
           totalHardwareCost += cost;
         });
-        
-        // Glass calculation
-        const glassCost = totalArea * glassPricePerSqft;
-        
-        // Calculate totals
+
+        // Calculate totals (3PSL Window specific)
         const totalMaterialCost = frameCost + sashCost + netSashCost + beadingCost + interlockCost + 
-                                 steelCost + netCost + netRubberCost + burshiCost;
+                                steelCost + netCost + netRubberCost + burshiCost;
         const grandTotal = totalMaterialCost + totalHardwareCost + glassCost;
         
-        // Store calculation data
-        allCalculations.push({
-          setId: input.setId,
-          dimensions: {
-            height: heightFt,
-            width: widthFt,
-            quantity: quantity,
-            area: totalArea,
-            original: {
-              height: heightValue,
-              width: widthValue,
-              unit: heightUnit
-            }
-          },
-          materials: {
-            frame: { length: frameLength.toFixed(2), cost: frameCost },
-            sash: { length: sashLength.toFixed(2), cost: sashCost },
-            netSash: { length: netSashLength.toFixed(2), cost: netSashCost },
-            beading: { length: beadingLength.toFixed(2), cost: beadingCost },
-            interlock: { length: interlockLength.toFixed(2), cost: interlockCost },
-            steel: { quantity: steel.toFixed(2), cost: steelCost },
-            net: { area: net.toFixed(2), cost: netCost },
-            netRubber: { quantity: netRubber.toFixed(2), cost: netRubberCost },
-            burshi: { length: burshi.toFixed(2), cost: burshiCost }
-          },
-          hardware: {
-            locks: { quantity: quantity * 2, cost: hardwareCosts['Locks'] || 0 },
-            dummy: { quantity: quantity * 2, cost: hardwareCosts['Dummy'] || 0 },
-            boofer: { quantity: quantity * 4, cost: hardwareCosts['Boofer'] || 0 },
-            stopper: { quantity: quantity * 4, cost: hardwareCosts['Stopper'] || 0 },
-            doubleWheel: { quantity: quantity * 4, cost: hardwareCosts['Double Wheel'] || 0 },
-            netWheel: { quantity: quantity * 4, cost: hardwareCosts['Net Wheel'] || 0 },
-            sadaScrew: { quantity: quantity * 40, cost: hardwareCosts['Sada Screw'] || 0 },
-            fittingScrew: { quantity: quantity * 30, cost: hardwareCosts['Fitting Screw'] || 0 },
-            selfScrew: { quantity: quantity * 70, cost: hardwareCosts['Self Screw'] || 0 },
-            rawalPlug: { quantity: quantity * 30, cost: hardwareCosts['Rawal Plug'] || 0 },
-            siliconWhite: { quantity: quantity * 2, cost: hardwareCosts['Silicon White'] || 0 },
-            holeCaps: { quantity: quantity * 30, cost: hardwareCosts['Hole Caps'] || 0 },
-            waterCaps: { quantity: quantity * 2, cost: hardwareCosts['Water Caps'] || 0 }
-          },
-          totals: {
-            materials: totalMaterialCost,
-            hardware: totalHardwareCost,
-            glass: glassCost,
-            grandTotal: grandTotal
-          }
-        });
+        totalGrandTotal += grandTotal;
         
-        grandTotalAll += grandTotal;
-        totalAreaAll += totalArea;
-      });
-      
-      console.log('All calculations completed:', allCalculations);
-      
-      // Generate output HTML for multiple calculations
-      let outputHTML = `
-        <h5 class="mb-3"><i class="fas fa-calculator me-2"></i>3PSL Window Calculation Results (${allCalculations.length} calculations)</h5>
-        <div class="results-grid">
-          <!-- Summary Card -->
-          <div class="result-card">
-            <div class="result-section">
-              <h6 class="section-title">Overall Summary</h6>
-              ${createResultRow('Total Calculations', allCalculations.length, '')}
-              ${createResultRow('Total Area', `${totalAreaAll.toFixed(2)} sft`, '')}
-              ${createResultRow('Grand Total', '', formatCurrency(grandTotalAll), true, 'grand-total')}
-            </div>
-          </div>
-        </div>
-      `;
-      
-      // Add individual calculation cards
-      allCalculations.forEach((calc, index) => {
-        outputHTML += `
-          <div class="result-card">
-            <div class="result-section">
-              <h6 class="section-title">Calculation ${index + 1}</h6>
-              ${createResultRow('Dimensions', `${calc.dimensions.original.width} × ${calc.dimensions.original.height} ${calc.dimensions.original.unit}`, '')}
-              ${createResultRow('Quantity', calc.dimensions.quantity, '')}
-              ${createResultRow('Area', `${calc.dimensions.area.toFixed(2)} sft`, '')}
-              ${createResultRow('Frame', calc.materials.frame.length + ' lengths', formatCurrency(calc.materials.frame.cost))}
-              ${createResultRow('Sash', calc.materials.sash.length + ' lengths', formatCurrency(calc.materials.sash.cost))}
-              ${createResultRow('Net Sash', calc.materials.netSash.length + ' lengths', formatCurrency(calc.materials.netSash.cost))}
-              ${createResultRow('Beading', calc.materials.beading.length + ' lengths', formatCurrency(calc.materials.beading.cost))}
-              ${createResultRow('Interlock', calc.materials.interlock.length + ' lengths', formatCurrency(calc.materials.interlock.cost))}
-              ${createResultRow('Steel', calc.materials.steel.quantity + ' kg', formatCurrency(calc.materials.steel.cost))}
-              ${createResultRow('Net', calc.materials.net.area + ' sft', formatCurrency(calc.materials.net.cost))}
-              ${createResultRow('Net Rubber', calc.materials.netRubber.quantity, formatCurrency(calc.materials.netRubber.cost))}
-              ${createResultRow('Burshi', calc.materials.burshi.length + ' ft', formatCurrency(calc.materials.burshi.cost))}
-              <div class="result-total">
-                ${createResultRow('Sub Total', '', formatCurrency(calc.totals.grandTotal), true)}
+        // Generate result HTML for this calculation
+        allResults += `
+          <div class="calculation-result mb-4">
+            <h5 class="mb-3"><i class="fas fa-window-maximize me-2"></i>3PSL Window #${input.setId}</h5>
+            <div class="results-grid">
+              <!-- Basic Info Card -->
+              <div class="result-card">
+                <div class="result-section">
+                  <h6 class="section-title">Window Details</h6>
+                  ${createResultRow('Quantity', input.quantity, '')}
+                  ${createResultRow('Height', `${input.height} ${input.heightUnit} (${heightFt.toFixed(2)} ft)`)}
+                  ${createResultRow('Width', `${input.width} ${input.widthUnit} (${widthFt.toFixed(2)} ft)`)}
+                  ${createResultRow('Total Area', `${totalArea.toFixed(2)} sft`)}
+                </div>
+              </div>
+              
+              <!-- Main Materials Card -->
+              <div class="result-card">
+                <div class="result-section">
+                  <h6 class="section-title">Main Materials</h6>
+                  ${createResultRow('Frame', (perimeter/19).toFixed(2) + ' lengths', formatCurrency(frameCost))}
+                  ${createResultRow('Sash', (perimeter/19*2).toFixed(2) + ' lengths', formatCurrency(sashCost))}
+                  ${createResultRow('Net Sash', (perimeter/19*1).toFixed(2) + ' lengths', formatCurrency(netSashCost))}
+                  ${createResultRow('Beading', (perimeter/19*2).toFixed(2) + ' lengths', formatCurrency(beadingCost))}
+                  ${createResultRow('Interlock', (perimeter/19*0.5).toFixed(2) + ' lengths', formatCurrency(interlockCost))}
+                </div>
+              </div>
+              
+              <!-- Material Requirements Card -->
+              <div class="result-card">
+                <div class="result-section">
+                  <h6 class="section-title">Material Requirements</h6>
+                  ${createResultRow('Steel', (steel / 19).toFixed(2) + ' lengths', formatCurrency(steelCost))}
+                  ${createResultRow('Net', net + ' sft', formatCurrency(netCost))}
+                  ${createResultRow('Net Rubber', netRubber, formatCurrency(netRubberCost))}
+                  ${createResultRow('Burshi', burshi + ' ft', formatCurrency(burshiCost))}
+                </div>
+              </div>
+              
+              <!-- Hardware Card -->
+              <div class="result-card">
+                <div class="result-section">
+                  <h6 class="section-title">Hardware Items</h6>
+                  ${Object.entries(hardwareItems).map(([name, qty]) => 
+                    createResultRow(name, qty + ' pcs', formatCurrency(hardwareCosts[name]))).join('')}
+                  ${Object.entries(otherHardware).map(([name, qty]) => 
+                    createResultRow(name, qty + (name === 'Self Screw' ? ' kg' : ' pcs'), formatCurrency(hardwareCosts[name]))).join('')}
+                </div>
+              </div>
+              
+              <!-- Glass Card -->
+              <div class="result-card">
+                <div class="result-section">
+                  <h6 class="section-title">Glass</h6>
+                  ${createResultRow('6mm Plain Glass', totalArea.toFixed(2) + ' sft', formatCurrency(glassCost))}
+                </div>
+              </div>
+              
+              <!-- Totals Card -->
+              <div class="result-card">
+                <div class="result-section">
+                  <h6 class="section-title">Cost Summary</h6>
+                  <div class="result-total">
+                    ${createResultRow('Total Materials Cost', '', formatCurrency(totalMaterialCost), true)}
+                    ${createResultRow('Total Hardware Cost', '', formatCurrency(totalHardwareCost), true)}
+                    ${createResultRow('Glass Cost', '', formatCurrency(glassCost), true)}
+                    ${createResultRow('Grand Total', '', formatCurrency(grandTotal), true, 'grand-total')}
+                  </div>
+                </div>
               </div>
             </div>
           </div>
         `;
       });
       
-      // Display results
-      const output = document.getElementById("output");
-      output.innerHTML = outputHTML;
-      output.style.display = "block";
-      
-      // Create quotation button
-      const quoteBtnContainer = document.createElement('div');
-      quoteBtnContainer.className = 'quotation-buttons';
-      
+      // Create Add to Quotation button
       const addButton = document.createElement('button');
       addButton.className = 'btn btn-success btn-lg';
-      addButton.id = 'addToQuotationBtn';
-      addButton.innerHTML = `<i class="fas fa-plus me-2"></i>Add to Quotation`;
+      addButton.innerHTML = `<i class="fas fa-plus me-2"></i>Add All to Quotation`;
       addButton.style.fontWeight = '600';
       addButton.style.padding = '12px 24px';
-      
-      // Create save button
-      const saveButton = document.createElement('button');
-      saveButton.className = 'btn btn-primary btn-lg ms-2';
-      saveButton.id = 'saveCalculationBtn';
-      saveButton.innerHTML = `<i class="fas fa-save me-2"></i>Save Calculations`;
-      saveButton.style.fontWeight = '600';
-      saveButton.style.padding = '12px 24px';
-      
-      function showToast(message, type = 'info') {
-        alert(`${type.toUpperCase()}: ${message}`);
-      }
-      
-      addButton.addEventListener('click', async function() {
-        const calcData = {
-          calculations: allCalculations,
-          totalArea: totalAreaAll,
-          totalCost: grandTotalAll,
-          _source: '3psl_calculator'
-        };
-        
-        // Disable button and show loading state
-        addButton.disabled = true;
-        addButton.innerHTML = `<i class="fas fa-spinner fa-spin me-2"></i>Adding to Quotation...`;
-        
-        try {
-          let successCount = 0;
-          const totalCalculations = calcData.calculations.length;
-          
-          // Add each calculation to quotation sequentially
-          for (let index = 0; index < calcData.calculations.length; index++) {
-            const calc = calcData.calculations[index];
-            
-            const quoteFormData = new FormData();
-            quoteFormData.append('action', 'add_item');
-            quoteFormData.append('window_type', '3PSL');
-            quoteFormData.append('description', `3PSL Window ${index + 1} (${calc.dimensions.original.width}×${calc.dimensions.original.height} ${calc.dimensions.original.unit})`);
-            quoteFormData.append('unit', 'Sft');
-            quoteFormData.append('area', calc.dimensions.area);
-            quoteFormData.append('rate', calc.totals.grandTotal / calc.dimensions.area);
-            quoteFormData.append('amount', calc.totals.grandTotal);
-            quoteFormData.append('quantity', calc.dimensions.quantity);
-            quoteFormData.append('height', calc.dimensions.height);
-            quoteFormData.append('width', calc.dimensions.width);
-            quoteFormData.append('client_id', window.currentClientId);
-            quoteFormData.append('height_original', calc.dimensions.original.height);
-            quoteFormData.append('width_original', calc.dimensions.original.width);
-            quoteFormData.append('unit_original', calc.dimensions.original.unit);
-            
-            // Include full calculation data like other calculators
-            quoteFormData.append('calculation_data', JSON.stringify(calc));
-            
-            const response = await fetch('quotation_handler.php', {
-              method: 'POST',
-              body: quoteFormData
-            });
-            
-            if (!response.ok) {
-              throw new Error(`HTTP error: ${response.status}`);
-            }
-            
-            const data = await response.json();
-            
-            if (data.success) {
-              successCount++;
-              console.log(`Added calculation ${index + 1} to quotation`);
-            } else {
-              throw new Error(data.error || `Failed to add calculation ${index + 1}`);
-            }
-          }
-          
-          // Show success message and navigate to quotation page
-          showToast(`Successfully added ${successCount} calculations to quotation!`, 'success');
-          
-          // Wait a moment for user to see the success message, then navigate back to main page
-          setTimeout(() => {
-            window.location.href = 'index.php?page=new_calculation';
-          }, 1500);
-          
-        } catch (error) {
-          console.error('Error adding to quotation:', error);
-          showToast(`Error: ${error.message}`, 'error');
-          
-          // Re-enable button
-          addButton.disabled = false;
-          addButton.innerHTML = `<i class="fas fa-plus me-2"></i>Add to Quotation`;
-        }
-      });
-      
-      // Add save functionality
-      saveButton.addEventListener('click', function() {
-        const calcData = {
-          calculations: allCalculations,
-          totalArea: totalAreaAll,
-          totalCost: grandTotalAll,
-          _source: '3psl_calculator'
-        };
-        
-        let savedCount = 0;
-        const totalCalculations = calcData.calculations.length;
-        
-        if (totalCalculations === 0) {
-          showToast('No calculations to save!', 'warning');
+
+      let isAdding = false; // Prevent double-click
+
+      addButton.addEventListener('click', function() {
+        // Prevent double-click
+        if (isAdding) {
+          console.log('Already adding items, please wait...');
           return;
         }
         
-        showToast(`Saving ${totalCalculations} calculations...`, 'info');
+        if (!window.currentClientId || !window.currentCompanyId) {
+          alert('Please select a client and company first. Go to New Calculation page to select.');
+          return;
+        }
         
-        // Save each calculation to database
-        calcData.calculations.forEach((calc, index) => {
-          const saveFormData = new FormData();
-          saveFormData.append('action', 'save_calculation');
-          saveFormData.append('client_id', window.currentClientId);
-          saveFormData.append('company_id', window.currentCompanyId);
-          saveFormData.append('window_type', '3PSL');
-          saveFormData.append('height', calc.dimensions.height);
-          saveFormData.append('width', calc.dimensions.width);
-          saveFormData.append('quantity', calc.dimensions.quantity);
-          saveFormData.append('total_area', calc.dimensions.area);
-          saveFormData.append('frame_length', calc.materials.frame.length);
-          saveFormData.append('sash_length', calc.materials.sash.length);
-          saveFormData.append('net_sash_length', calc.materials.netSash.length);
-          saveFormData.append('beading_length', calc.materials.beading.length);
-          saveFormData.append('interlock_length', calc.materials.interlock.length);
-          saveFormData.append('steel_quantity', calc.materials.steel.quantity);
-          saveFormData.append('net_area', calc.materials.net.area);
-          saveFormData.append('net_rubber_quantity', calc.materials.netRubber.quantity);
-          saveFormData.append('burshi_length', calc.materials.burshi.length);
-          saveFormData.append('locks', calc.hardware.locks.quantity);
-          saveFormData.append('dummy', calc.hardware.dummy.quantity);
-          saveFormData.append('boofer', calc.hardware.boofer.quantity);
-          saveFormData.append('stopper', calc.hardware.stopper.quantity);
-          saveFormData.append('double_wheel', calc.hardware.doubleWheel.quantity);
-          saveFormData.append('net_wheel', calc.hardware.netWheel.quantity);
-          saveFormData.append('sada_screw', calc.hardware.sadaScrew.quantity);
-          saveFormData.append('fitting_screw', calc.hardware.fittingScrew.quantity);
-          saveFormData.append('self_screw', calc.hardware.selfScrew.quantity);
-          saveFormData.append('rawal_plug', calc.hardware.rawalPlug.quantity);
-          saveFormData.append('silicon_white', calc.hardware.siliconWhite.quantity);
-          saveFormData.append('hole_caps', calc.hardware.holeCaps.quantity);
-          saveFormData.append('water_caps', calc.hardware.waterCaps.quantity);
+        isAdding = true;
+        addButton.disabled = true;
+        const originalHtml = addButton.innerHTML;
+        addButton.innerHTML = `<i class="fas fa-spinner fa-spin me-2"></i>Adding...`;
+        
+        // Reset after 5 seconds as fallback
+        const resetTimeout = setTimeout(() => {
+          isAdding = false;
+          addButton.disabled = false;
+          addButton.innerHTML = originalHtml;
+        }, 5000);
+        
+        // Add each calculation to quotation session (not database)
+        let addPromises = [];
+        allInputs.forEach((input, index) => {
+          // Convert to MM first, then to feet for calculations
+          const widthMM = convertToMM(input.width, input.widthUnit);
+          const heightMM = convertToMM(input.height, input.heightUnit);
+          const widthFt = convertToFeet(widthMM);
+          const heightFt = convertToFeet(heightMM);
           
-          // Add cost values
-          saveFormData.append('frame_cost', calc.materials.frame.cost);
-          saveFormData.append('sash_cost', calc.materials.sash.cost);
-          saveFormData.append('net_sash_cost', calc.materials.netSash.cost);
-          saveFormData.append('beading_cost', calc.materials.beading.cost);
-          saveFormData.append('interlock_cost', calc.materials.interlock.cost);
-          saveFormData.append('steel_cost', calc.materials.steel.cost);
-          saveFormData.append('net_cost', calc.materials.net.cost);
-          saveFormData.append('net_rubber_cost', calc.materials.netRubber.cost);
-          saveFormData.append('burshi_cost', calc.materials.burshi.cost);
-          saveFormData.append('material_cost', calc.totals.materials);
-          saveFormData.append('hardware_cost', calc.totals.hardware);
-          saveFormData.append('glass_cost', calc.totals.glass);
-          saveFormData.append('total_cost', calc.totals.grandTotal);
+          // 3PSL Window specific calculations
+          const perimeter = (heightFt + widthFt) * 2;
+          const area = heightFt * widthFt;
+          const totalArea = area * input.quantity;
+
+          // 3PSL Window material lengths
+          const frameLength = perimeter * input.quantity;
+          const sashLength = frameLength * 2; // 3PSL has 2 sashes
+          const netSashLength = sashLength * 0.5;
+          const beadingLength = sashLength;
+          const interlockLength = frameLength * 0.5;
+
+          // Material requirements (19ft lengths) - 3PSL specific
+          const steel = ((frameLength + sashLength + netSashLength) * 19 / 8).toFixed(2);
+          const netRubber = ((netSashLength * 19) / 80).toFixed(2);
+          const net = (totalArea / 2).toFixed(2);
+          const burshi = (heightFt * 7 * input.quantity).toFixed(2);
+
+          // Calculate costs
+          const calculateCost = (length, material) => length * (threePSLPrices.materials[material] || 0);
+
+          const frameCost = calculateCost(frameLength, 'Frame');
+          const sashCost = calculateCost(sashLength, 'Sash');
+          const netSashCost = calculateCost(netSashLength, 'Net Sash');
+          const beadingCost = calculateCost(beadingLength, 'Beading');
+          const interlockCost = calculateCost(interlockLength, 'Interlock');
+
+          const steelCost = steel * (threePSLPrices.additional['Steel'] || 0);
+          const netCost = net * (threePSLPrices.additional['Net'] || 0);
+          const netRubberCost = netRubber * (threePSLPrices.additional['Net Rubber'] || 0);
+          const burshiCost = burshi * (threePSLPrices.additional['Burshi'] || 0);
+
+          // Glass calculation (3PSL Window specific)
+          const glassCost = totalArea * threePSLGlassPricePerSqft;
+
+          // Hardware calculations (3PSL Window specific)
+          const hardwareItems = {
+            'Locks': input.quantity * 2, // 3PSL has 2 locks
+            'Dummy': input.quantity * 2,
+            'Boofer': input.quantity * 2,
+            'Stopper': input.quantity * 2,
+            'Double Wheel': input.quantity * 4, // 3PSL has 4 wheels
+            'Net Wheel': input.quantity * 2
+          };
+
+          // Screws calculation based on window size (3PSL specific)
+          const windowSize = Math.min(heightFt, widthFt);
+          let fittingScrew, selfScrew;
           
-          console.log(`Saving calculation ${index + 1}...`);
+          if (windowSize <= 2) [fittingScrew, selfScrew] = [8, 25];
+          else if (windowSize <= 3) [fittingScrew, selfScrew] = [10, 50];
+          else if (windowSize <= 4) [fittingScrew, selfScrew] = [12, 75];
+          else if (windowSize <= 5) [fittingScrew, selfScrew] = [16, 100];
+          else [fittingScrew, selfScrew] = [20, 125];
           
-          fetch('./Pages/save_window_calculation.php', {
-            method: 'POST',
-            body: saveFormData
-          })
-          .then(response => {
-            if (!response.ok) {
-              throw new Error(`HTTP error: ${response.status}`);
+          // Adjust for quantity
+          fittingScrew *= input.quantity;
+          selfScrew *= input.quantity;
+          
+          // Other hardware (3PSL specific)
+          const otherHardware = {
+            'Sada Screw': 20 * input.quantity,
+            'Fitting Screw': fittingScrew,
+            'Self Screw': selfScrew,
+            'Rawal Plug': fittingScrew,
+            'Silicon White': input.quantity * 2,
+            'Hole Caps': fittingScrew,
+            'Water Caps': input.quantity * 2
+          };
+
+          // Calculate hardware costs
+          let totalHardwareCost = 0;
+          const hardwareCosts = {};
+
+          [...Object.entries(hardwareItems), ...Object.entries(otherHardware)].forEach(([name, qty]) => {
+            const cost = qty * (threePSLPrices.hardware[name] || 0);
+            hardwareCosts[name] = cost;
+            totalHardwareCost += cost;
+          });
+
+          // Calculate totals (3PSL Window specific)
+          const totalMaterialCost = frameCost + sashCost + netSashCost + beadingCost + interlockCost + 
+                                  steelCost + netCost + netRubberCost + burshiCost;
+          const grandTotal = totalMaterialCost + totalHardwareCost + glassCost;
+          
+          // Prepare calculation data for quotation session
+          // Round dimensions to 2 decimal places for consistency in duplicate detection
+          const roundedWidth = Math.round(widthFt * 100) / 100;
+          const roundedHeight = Math.round(heightFt * 100) / 100;
+          
+          const calculationData = {
+            window_type: '3PSL',
+            description: `3PSL Window - ${roundedWidth.toFixed(2)}ft × ${roundedHeight.toFixed(2)}ft (Qty: ${input.quantity})`,
+            amount: grandTotal,
+            area: totalArea,
+            rate: grandTotal / (totalArea || 1),
+            quantity: input.quantity,
+            width: roundedWidth,
+            height: roundedHeight,
+            client_id: window.currentClientId,
+            unit: 'Sft',
+            material_cost: totalMaterialCost,
+            hardware_cost: totalHardwareCost,
+            glass_cost: glassCost,
+            total_cost: grandTotal,
+            materials: {
+              frame: { length: frameLength, cost: frameCost },
+              sash: { length: sashLength, cost: sashCost },
+              net_sash: { length: netSashLength, cost: netSashCost },
+              beading: { length: beadingLength, cost: beadingCost },
+              interlock: { length: interlockLength, cost: interlockCost },
+              steel: { quantity: steel, cost: steelCost },
+              net: { area: net, cost: netCost },
+              net_rubber: { quantity: netRubber, cost: netRubberCost },
+              burshi: { length: burshi, cost: burshiCost }
+            },
+            hardware: {
+              items: {
+                'Locks': input.quantity * 2,
+                'Dummy': input.quantity * 2,
+                'Boofer': input.quantity * 2,
+                'Stopper': input.quantity * 2,
+                'Double Wheel': input.quantity * 4,
+                'Net Wheel': input.quantity * 2,
+                'Sada Screw': 20 * input.quantity,
+                'Fitting Screw': fittingScrew,
+                'Self Screw': selfScrew,
+                'Rawal Plug': fittingScrew,
+                'Silicon White': input.quantity * 2,
+                'Hole Caps': fittingScrew,
+                'Water Caps': input.quantity * 2
+              },
+              costs: hardwareCosts,
+              total: totalHardwareCost
+            },
+            totals: {
+              materials: totalMaterialCost,
+              hardware: totalHardwareCost,
+              glass: glassCost,
+              grandTotal: grandTotal
             }
-            return response.json();
-          })
-          .then(data => {
-            if (data.success) {
-              savedCount++;
-              console.log(`Calculation ${index + 1} saved successfully`);
-              
-              if (savedCount === totalCalculations) {
-                showToast(`All ${totalCalculations} calculations saved successfully!`, 'success');
-                // Optionally reload the page after successful save
-                setTimeout(() => {
-                  if (confirm('All calculations saved! Would you like to reload the page?')) {
-                    window.location.reload();
-                  }
-                }, 1000);
+          };
+          
+          // Add to quotation session via new_calculation.php
+          addPromises.push(
+            fetch('new_calculation.php', {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/x-www-form-urlencoded',
+              },
+              body: new URLSearchParams({
+                add_to_quotation: true,
+                calculation_data: JSON.stringify(calculationData)
+              })
+            }).then(response => response.json())
+          );
+        });
+        
+        // Execute all add operations
+        Promise.all(addPromises)
+          .then(results => {
+            // Clear reset timeout
+            clearTimeout(resetTimeout);
+            
+            // Re-enable button
+            isAdding = false;
+            addButton.disabled = false;
+            addButton.innerHTML = `<i class="fas fa-plus me-2"></i>Add All to Quotation`;
+            
+            const successCount = results.filter(r => r.success).length;
+            const duplicateCount = results.filter(r => !r.success && (r.is_duplicate || (r.message && r.message.includes('already')))).length;
+            const failedCount = results.length - successCount - duplicateCount;
+            
+            if (successCount === results.length) {
+              alert(`All ${successCount} calculations added to quotation successfully!`);
+              if (confirm('Calculations added to quotation! Go to quotation page to review and save?')) {
+                window.location.href = 'index.php?page=quotation';
               }
             } else {
-              throw new Error(data.error || 'Save failed');
+              let message = `Added ${successCount} out of ${results.length} calculations.`;
+              if (duplicateCount > 0) {
+                message += ` ${duplicateCount} item(s) were already in the quotation.`;
+              }
+              if (failedCount > 0) {
+                message += ` ${failedCount} failed.`;
+              }
+              if (successCount > 0) {
+                if (confirm(message + '\n\nGo to quotation page to review?')) {
+                  window.location.href = 'index.php?page=quotation';
+                }
+              } else {
+                alert(message);
+              }
             }
           })
           .catch(error => {
-            console.error(`Error saving calculation ${index + 1}:`, error.message);
-            showToast(`Error saving calculation ${index + 1}: ${error.message}`, 'error');
+            // Clear reset timeout
+            clearTimeout(resetTimeout);
+            
+            // Re-enable button on error
+            isAdding = false;
+            addButton.disabled = false;
+            addButton.innerHTML = `<i class="fas fa-plus me-2"></i>Add All to Quotation`;
+            
+            console.error('Add to quotation error:', error);
+            alert('Error adding calculations to quotation: ' + error.message);
           });
-        });
       });
+
+      // Display results
+      const output = document.getElementById('output');
+      output.innerHTML = allResults;
+      output.style.display = "block";
       
-      quoteBtnContainer.appendChild(addButton);
-      quoteBtnContainer.appendChild(saveButton);
-      output.appendChild(quoteBtnContainer);
-      
+      // Add button to output
+      const buttonContainer = document.createElement('div');
+      buttonContainer.className = 'quotation-buttons';
+      buttonContainer.appendChild(addButton);
+      output.appendChild(buttonContainer);
+
+      // Show sketch
+      document.getElementById('sketch').style.display = "block";
+
       // Scroll to results
       output.scrollIntoView({ behavior: 'smooth' });
     }
-    
-    // Event listeners
+
+    // Event listener functions
     function initializeEventListeners() {
       console.log('=== INITIALIZING EVENT LISTENERS ===');
       
-      // Calculate button - remove old listeners and add new one
+      // Clean up any existing listeners first
+      if (window.calculatorButtonHandler) {
+        document.removeEventListener('click', window.calculatorButtonHandler);
+        delete window.calculatorButtonHandler;
+      }
+      
+      // Debug: Check if elements exist
       const calculateBtn = document.getElementById('calculateBtn');
+      const addButtons = document.querySelectorAll('.add-calculation');
+      const removeButtons = document.querySelectorAll('.remove-calculation');
+      
+      console.log('Calculate button found:', calculateBtn);
+      console.log('Add buttons found:', addButtons.length);
+      console.log('Remove buttons found:', removeButtons.length);
+      
       if (calculateBtn) {
-        console.log('Calculate button found:', calculateBtn);
-        // Clone the button to remove old event listeners
         const newCalculateBtn = calculateBtn.cloneNode(true);
         calculateBtn.parentNode.replaceChild(newCalculateBtn, calculateBtn);
         
@@ -1006,13 +1153,15 @@ try {
           
           calculate();
         });
+        console.log('Calculate button event listener attached');
       } else {
         console.error('Calculate button not found!');
       }
       
-      // Event delegation for add/remove buttons
-      document.removeEventListener('click', handleButtonClicks);
-      document.addEventListener('click', handleButtonClicks);
+      // Store handler in global scope for cleanup
+      window.calculatorButtonHandler = handleButtonClicks;
+      document.addEventListener('click', window.calculatorButtonHandler);
+      console.log('Event delegation attached');
       
       updateRemoveButtons();
       console.log('=== EVENT LISTENERS INITIALIZED ===');
@@ -1020,6 +1169,18 @@ try {
     
     function handleButtonClicks(e) {
       try {
+        // Only handle clicks within the current calculator container
+        const calculatorContainer = document.querySelector('#calculatorDisplayArea .calculator-container, .calculator-container');
+        if (!calculatorContainer || !calculatorContainer.contains(e.target)) {
+          return;
+        }
+        
+        // Prevent multiple handlers from firing
+        if (e.calculatorHandled) {
+          return;
+        }
+        e.calculatorHandled = true;
+        
         console.log('Button click detected:', e.target);
         console.log('Target classes:', e.target.className);
         console.log('Closest add-calculation:', e.target.closest('.add-calculation'));
@@ -1029,6 +1190,7 @@ try {
           console.log('=== ADD BUTTON CLICKED ===');
           e.preventDefault();
           e.stopPropagation();
+          e.stopImmediatePropagation();
           
           // Add visual feedback
           const button = e.target.closest('.add-calculation');
@@ -1044,6 +1206,7 @@ try {
           console.log('=== REMOVE BUTTON CLICKED ===');
           e.preventDefault();
           e.stopPropagation();
+          e.stopImmediatePropagation();
           
           // Add visual feedback
           const button = e.target.closest('.remove-calculation');
@@ -1058,40 +1221,23 @@ try {
           }
         }
       } catch (error) {
-        console.error('Error in button click handler:', error);
+        console.error('Error in handleButtonClicks:', error);
       }
     }
-    
-    // Initialize event listeners when DOM is ready
-    if (document.readyState === 'loading') {
-      document.addEventListener('DOMContentLoaded', initializeEventListeners);
-    } else {
-      // DOM is already loaded
-      initializeEventListeners();
-    }
-    
-    // Also try after a short delay as a safeguard
-    setTimeout(initializeEventListeners, 100);
-    
-    // Debug: Check if buttons exist
-    setTimeout(() => {
-      console.log('=== DEBUGGING BUTTONS ===');
-      const addButtons = document.querySelectorAll('.add-calculation');
-      const removeButtons = document.querySelectorAll('.remove-calculation');
-      const calculateBtn = document.getElementById('calculateBtn');
+
+      // Initialize with a small delay to ensure DOM is ready
+      console.log('3PSL Window Calculator script loaded, initializing...');
       
-      console.log('Add buttons found:', addButtons.length);
-      console.log('Remove buttons found:', removeButtons.length);
-      console.log('Calculate button found:', calculateBtn ? 'YES' : 'NO');
+      // Initialize event listeners (match Full Door approach and avoid duplicates)
+      if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', initializeEventListeners);
+      } else {
+        initializeEventListeners();
+      }
+      setTimeout(initializeEventListeners, 100);
       
-      addButtons.forEach((btn, index) => {
-        console.log(`Add button ${index + 1}:`, btn);
-      });
-      
-      removeButtons.forEach((btn, index) => {
-        console.log(`Remove button ${index + 1}:`, btn);
-      });
-    }, 500);
+    })(); // End of IIFE
   </script>
 </body>
+
 </html>

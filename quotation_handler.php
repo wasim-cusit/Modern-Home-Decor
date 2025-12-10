@@ -123,11 +123,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
                 try {
                     // Insert quotation header
+                    // Note: total_amount is decimal, so use 'd' not 's'
                     $stmt = $conn->prepare("INSERT INTO quotations 
                                           (company_id, client_id, quotation_number, date, 
                                           total_amount, notes, terms, window_types)
                                           VALUES (?, ?, ?, ?, ?, ?, ?, ?)");
-                    $stmt->bind_param("iissssss", 
+                    $stmt->bind_param("iissdsss", 
                         $company_id, $client_id, $quotation_number, $date, 
                         $total_amount, $notes, $terms, $window_types);
                     $stmt->execute();

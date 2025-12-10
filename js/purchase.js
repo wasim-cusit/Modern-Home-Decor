@@ -93,24 +93,62 @@ $(document).ready(function() {
     });
 
     // Delete Supplier (event delegation)
-    $(document).on('click', '.delete-supplier-btn', function() {
-        var id = $(this).data('id');
+    $(document).on('click', '.delete-supplier-btn', function(e) {
+        e.preventDefault();
+        e.stopPropagation();
+        
+        var btn = $(this);
+        var id = btn.data('id');
+        if (!id) {
+            toastr.error('Invalid supplier ID');
+            return;
+        }
+        
         Swal.fire({
             title: 'Are you sure?',
             text: 'This will delete the supplier!',
             icon: 'warning',
             showCancelButton: true,
-            confirmButtonText: 'Yes, delete it!'
+            confirmButtonText: 'Yes, delete it!',
+            cancelButtonText: 'Cancel'
         }).then((result) => {
             if(result.isConfirmed) {
-                $.post('ajax/supplier_ajax.php', {action: 'delete', supplier_id: id}, function(res) {
+                // Show loading state
+                var originalHtml = btn.html();
+                btn.prop('disabled', true).html('<i class="fas fa-spinner fa-spin"></i>');
+                
+                $.ajax({
+                    url: 'ajax/supplier_ajax.php',
+                    type: 'POST',
+                    data: {
+                        action: 'delete',
+                        supplier_id: id
+                    },
+                    dataType: 'json',
+                    success: function(res) {
                     if(res.status === 'success') {
-                        toastr.success(res.message);
+                            toastr.success(res.message || 'Supplier deleted successfully');
                         loadSupplierTable();
                     } else {
-                        toastr.error(res.message);
+                            toastr.error(res.message || 'Failed to delete supplier');
+                            btn.prop('disabled', false).html(originalHtml);
                     }
-                }, 'json');
+                    },
+                    error: function(xhr, status, error) {
+                        console.error('Delete error:', error, xhr.responseText);
+                        var errorMsg = 'Error deleting supplier';
+                        try {
+                            var jsonResponse = JSON.parse(xhr.responseText);
+                            if (jsonResponse.message) {
+                                errorMsg = jsonResponse.message;
+                            }
+                        } catch(e) {
+                            errorMsg = error || 'Unknown error';
+                        }
+                        toastr.error(errorMsg);
+                        btn.prop('disabled', false).html(originalHtml);
+                    }
+                });
             }
         });
     });
@@ -403,35 +441,40 @@ $(document).ready(function() {
 
     // Load Supplier Ledger tab on show
     $(document).on('shown.bs.tab', 'button[data-bs-target="#supplier-ledger-pane"]', function() {
+        console.log('Supplier Ledger tab shown, loading UI...');
         loadSupplierLedgerUI();
     });
     if ($('#supplier-ledger-pane').hasClass('show')) {
+        console.log('Supplier Ledger tab is active on page load, loading UI...');
         loadSupplierLedgerUI();
     }
 
     function loadSupplierLedgerUI() {
+        console.log('loadSupplierLedgerUI called');
         // Fetch suppliers for dropdown
         $.post('ajax/purchase_ajax.php', {action: 'get_suppliers'}, function(res) {
+            console.log('Suppliers response:', res);
             var suppliers = res.suppliers || [];
+            console.log('Suppliers count:', suppliers.length);
             var options = suppliers.map(s => `<option value="${s.supplier_id}">${s.name} (${s.phone})</option>`).join('');
             var html = `
-        <div class="row mb-3">
-          <div class="col-md-4">
-            <label class="form-label">Select Supplier</label>
-            <select class="form-select" id="ledgerSupplierSelect">
+        <div class="row mb-4">
+          <div class="col-md-6">
+            <label class="form-label fw-bold">Select Supplier</label>
+            <select class="form-select form-select-lg" id="ledgerSupplierSelect">
               <option value="">Choose supplier...</option>
               ${options}
             </select>
           </div>
-          <!--<div class="col-md-6 text-end align-self-end">
-            <button class="btn btn-outline-secondary btn-sm me-2" id="exportLedgerPDF"><i class="fas fa-file-pdf"></i> Export PDF</button>
-            <button class="btn btn-outline-success btn-sm" id="exportLedgerExcel"><i class="fas fa-file-excel"></i> Export Excel</button>
-          </div>-->
         </div>
         <div id="supplier-ledger-table"></div>
         `;
+            console.log('Setting HTML for supplier-ledger');
             $('#supplier-ledger').html(html);
-        }, 'json');
+        }, 'json').fail(function(xhr, status, error) {
+            console.error('Error loading suppliers:', error);
+            $('#supplier-ledger').html('<div class="alert alert-danger">Error loading suppliers: ' + error + '</div>');
+        });
     }
 
     // Fetch and render ledger when supplier selected
@@ -442,31 +485,37 @@ $(document).ready(function() {
             return;
         }
         $.post('ajax/ledger_ajax.php', {action: 'get_ledger', supplier_id: supplier_id}, function(res) {
+            console.log('Ledger response:', res);
             if (res.status === 'success') {
                 var rows = '';
                 if (res.ledger && res.ledger.length) {
-                    rows = res.ledger.map(l => `
+                    rows = res.ledger.map(l => {
+                        // Date is already formatted by PHP (d M Y format)
+                        var dateStr = l.date || '';
+                        return `
                   <tr>
-                    <td>${l.date}</td>
-                    <td>${l.description}</td>
-                    <td>${l.debit > 0 ? parseFloat(l.debit).toFixed(2) : ''}</td>
-                    <td>${l.credit > 0 ? parseFloat(l.credit).toFixed(2) : ''}</td>
-                    <td>${parseFloat(l.balance).toFixed(2)}</td>
+                    <td>${dateStr}</td>
+                    <td>${l.description || ''}</td>
+                    <td class="text-end">${l.debit > 0 ? 'Rs ' + parseFloat(l.debit).toFixed(2) : '-'}</td>
+                    <td class="text-end">${l.credit > 0 ? 'Rs ' + parseFloat(l.credit).toFixed(2) : '-'}</td>
+                    <td class="text-end"><strong>Rs ${parseFloat(l.balance || 0).toFixed(2)}</strong></td>
                   </tr>
-                `).join('');
+                `;
+                    }).join('');
                 } else {
-                    rows = '<tr><td colspan="5" class="text-center">No ledger entries found.</td></tr>';
+                    rows = '<tr><td colspan="5" class="text-center text-muted py-4"><i class="fas fa-info-circle me-2"></i>No ledger entries found for this supplier.</td></tr>';
                 }
+                var totalBalance = res.ledger.length > 0 ? res.ledger[res.ledger.length - 1].balance : 0;
                 var tableHtml = `
             <div class="table-responsive mt-3">
-              <table class="table table-bordered align-middle">
+              <table class="table table-bordered align-middle table-hover">
                 <thead class="table-light">
                   <tr>
                     <th>Date</th>
                     <th>Description</th>
-                    <th>Debit</th>
-                    <th>Credit</th>
-                    <th>Balance</th>
+                    <th class="text-end">Debit</th>
+                    <th class="text-end">Credit</th>
+                    <th class="text-end">Balance</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -474,21 +523,24 @@ $(document).ready(function() {
                 </tbody>
               </table>
             </div>
+            <div class="row mt-3">
+              <div class="col-md-6">
+                <div class="alert alert-info mb-0">
+                  <strong>Current Balance:</strong> Rs ${parseFloat(totalBalance).toFixed(2)}
+                </div>
+              </div>
+            </div>
             `;
                 $('#supplier-ledger-table').html(tableHtml);
             } else {
                 $('#supplier-ledger-table').html('<div class="text-danger">' + (res.message || 'Failed to load ledger.') + '</div>');
             }
-        }, 'json');
+        }, 'json').fail(function(xhr, status, error) {
+            console.error('Error loading ledger:', error);
+            $('#supplier-ledger-table').html('<div class="alert alert-danger">Error loading ledger: ' + error + '</div>');
+        });
     });
 
-    // Export buttons (placeholders)
-    $(document).on('click', '#exportLedgerPDF', function() {
-        toastr.info('PDF export coming soon!');
-    });
-    $(document).on('click', '#exportLedgerExcel', function() {
-        toastr.info('Excel export coming soon!');
-    });
 
     // Load the correct tab content on first page load
     var $activeTab = $('.nav-tabs .nav-link.active');

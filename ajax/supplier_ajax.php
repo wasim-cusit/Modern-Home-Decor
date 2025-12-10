@@ -6,6 +6,16 @@ require_once '../db.php'; // adjust path as needed
 $action = isset($_POST['action']) ? $_POST['action'] : '';
 $response = ['status' => 'error', 'message' => 'Invalid request'];
 
+// Get company_id from session
+$company_id = isset($_SESSION['selected_company_id']) ? (int)$_SESSION['selected_company_id'] : null;
+if (!$company_id && isset($_POST['company_id'])) {
+    $company_id = (int)$_POST['company_id'];
+}
+
+// Check if suppliers table has company_id column
+$check_column = $conn->query("SHOW COLUMNS FROM suppliers LIKE 'company_id'");
+$has_company_id = $check_column && $check_column->num_rows > 0;
+
 switch ($action) {
     case 'add':
         $name = trim($_POST['name'] ?? '');
@@ -16,10 +26,15 @@ switch ($action) {
             $response = ['status' => 'error', 'message' => 'All fields are required.'];
             break;
         }
-        // Check unique phone
+        // Check unique phone (within company if company_id exists)
         if ($phone !== '') {
+            if ($has_company_id && $company_id) {
+                $stmt = $conn->prepare("SELECT supplier_id FROM suppliers WHERE phone = ? AND company_id = ?");
+                $stmt->bind_param('si', $phone, $company_id);
+            } else {
             $stmt = $conn->prepare("SELECT supplier_id FROM suppliers WHERE phone = ?");
             $stmt->bind_param('s', $phone);
+            }
             $stmt->execute();
             $stmt->store_result();
             if ($stmt->num_rows > 0) {
@@ -29,8 +44,14 @@ switch ($action) {
             }
             $stmt->close();
         }
+        // Insert supplier with company_id if column exists
+        if ($has_company_id && $company_id) {
+            $stmt = $conn->prepare("INSERT INTO suppliers (name, phone, address, email, company_id) VALUES (?, ?, ?, ?, ?)");
+            $stmt->bind_param('ssssi', $name, $phone, $address, $email, $company_id);
+        } else {
         $stmt = $conn->prepare("INSERT INTO suppliers (name, phone, address, email) VALUES (?, ?, ?, ?)");
         $stmt->bind_param('ssss', $name, $phone, $address, $email);
+        }
         if ($stmt->execute()) {
             $response = ['status' => 'success', 'message' => 'Supplier added successfully.'];
         } else {
@@ -48,10 +69,15 @@ switch ($action) {
             $response = ['status' => 'error', 'message' => 'All fields are required.'];
             break;
         }
-        // Check unique phone (exclude current supplier)
+        // Check unique phone (exclude current supplier, within company if company_id exists)
         if ($phone !== '') {
+            if ($has_company_id && $company_id) {
+                $stmt = $conn->prepare("SELECT supplier_id FROM suppliers WHERE phone = ? AND supplier_id != ? AND company_id = ?");
+                $stmt->bind_param('sii', $phone, $supplier_id, $company_id);
+            } else {
             $stmt = $conn->prepare("SELECT supplier_id FROM suppliers WHERE phone = ? AND supplier_id != ?");
             $stmt->bind_param('si', $phone, $supplier_id);
+            }
             $stmt->execute();
             $stmt->store_result();
             if ($stmt->num_rows > 0) {
@@ -73,28 +99,70 @@ switch ($action) {
     case 'delete':
         $supplier_id = intval($_POST['supplier_id'] ?? 0);
         if ($supplier_id <= 0) {
-            $response = ['status' => 'error', 'message' => 'Invalid supplier.'];
+            $response = ['status' => 'error', 'message' => 'Invalid supplier ID.'];
             break;
         }
-        $stmt = $conn->prepare("DELETE FROM suppliers WHERE supplier_id=?");
+        
+        // Check if supplier exists
+        $check_stmt = $conn->prepare("SELECT supplier_id FROM suppliers WHERE supplier_id = ?");
+        $check_stmt->bind_param('i', $supplier_id);
+        $check_stmt->execute();
+        $check_result = $check_stmt->get_result();
+        if ($check_result->num_rows === 0) {
+            $check_stmt->close();
+            $response = ['status' => 'error', 'message' => 'Supplier not found.'];
+            break;
+        }
+        $check_stmt->close();
+        
+        // Check if supplier has related purchases
+        $purchase_check = $conn->query("SELECT COUNT(*) as count FROM purchases WHERE supplier_id = $supplier_id");
+        $purchase_count = 0;
+        if ($purchase_check) {
+            $purchase_row = $purchase_check->fetch_assoc();
+            $purchase_count = (int)$purchase_row['count'];
+        }
+        
+        if ($purchase_count > 0) {
+            $response = ['status' => 'error', 'message' => 'Cannot delete supplier: This supplier has ' . $purchase_count . ' purchase record(s). Please delete the purchases first.'];
+            break;
+        }
+        
+        // Delete supplier
+        $stmt = $conn->prepare("DELETE FROM suppliers WHERE supplier_id = ?");
         $stmt->bind_param('i', $supplier_id);
         if ($stmt->execute()) {
             $response = ['status' => 'success', 'message' => 'Supplier deleted successfully.'];
         } else {
             // Check for foreign key constraint error
             if ($conn->errno == 1451) {
-                $response = ['status' => 'error', 'message' => 'Cannot delete supplier: referenced in other records.'];
+                $response = ['status' => 'error', 'message' => 'Cannot delete supplier: This supplier is referenced in other records (purchases or ledger entries).'];
             } else {
-                $response = ['status' => 'error', 'message' => 'Failed to delete supplier.'];
+                $response = ['status' => 'error', 'message' => 'Failed to delete supplier: ' . $conn->error];
             }
         }
         $stmt->close();
         break;
     case 'search':
         $search = isset($_POST['search']) ? trim($_POST['search']) : '';
+        
+        if ($has_company_id && $company_id) {
+            if ($search) {
+                $stmt = $conn->prepare("SELECT * FROM suppliers WHERE company_id = ? AND (name LIKE ? OR phone LIKE ? OR email LIKE ?) ORDER BY supplier_id DESC");
+                $search_pattern = "%$search%";
+                $stmt->bind_param('isss', $company_id, $search_pattern, $search_pattern, $search_pattern);
+            } else {
+                $stmt = $conn->prepare("SELECT * FROM suppliers WHERE company_id = ? ORDER BY supplier_id DESC");
+                $stmt->bind_param('i', $company_id);
+            }
+            $stmt->execute();
+            $result = $stmt->get_result();
+        } else {
+            // Fallback: get all suppliers if company_id column doesn't exist
         $where = $search ? "WHERE name LIKE '%$search%' OR phone LIKE '%$search%' OR email LIKE '%$search%'" : '';
         $sql = "SELECT * FROM suppliers $where ORDER BY supplier_id DESC";
         $result = $conn->query($sql);
+        }
         ob_start();
         ?>
         <form id="addSupplierForm" class="mb-3 row g-2">
@@ -142,6 +210,9 @@ switch ($action) {
         </table>
         </div>
         <?php
+        if (isset($stmt)) {
+            $stmt->close();
+        }
         $response = [
             'status' => 'success',
             'html' => ob_get_clean()

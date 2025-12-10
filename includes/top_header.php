@@ -9,15 +9,15 @@
 <!-- Toastr CSS -->
 <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/toastr.js/latest/toastr.min.css">
 <?php if (isset($_GET['page']) && $_GET['page'] === 'quotation'): ?>
-<link rel="stylesheet" href="/decore/assets/css/quotation.css">
+<link rel="stylesheet" href="/decor/assets/css/quotation.css">
 <?php endif; ?>
 
 <header class="app-header d-flex justify-content-between align-items-center">
   <div class="d-flex align-items-center">
-    <img src="/decore/logo/mod.jpg" alt="Logo" height="40" class="me-3">
+    <img src="/decor/logo/mod.jpg" alt="Logo" height="40" class="me-3">
   </div>
   <div class="text-center">
-    <span class="fs-4 fw-bold text-accent">Modern Home <span class="text-primary">Decore</span></span>
+    <span class="fs-4 fw-bold text-accent">Modern Home <span class="text-primary">Decor</span></span>
   </div>
   <div class="dropdown">
     <a href="#" class="d-flex align-items-center text-dark text-decoration-none dropdown-toggle" id="profileDropdown" data-bs-toggle="dropdown" aria-expanded="false">
@@ -25,9 +25,9 @@
       <span class="d-none d-md-inline"><?= htmlspecialchars($_SESSION['username'] ?? 'Admin') ?></span>
     </a>
     <ul class="dropdown-menu dropdown-menu-end" aria-labelledby="profileDropdown">
-      <li><a class="dropdown-item" href="/decore/change_password.php"><i class="fa fa-key me-2"></i>Change Password</a></li>
+      <li><a class="dropdown-item" href="/decor/change_password.php"><i class="fa fa-key me-2"></i>Change Password</a></li>
       <li><hr class="dropdown-divider"></li>
-      <li><a class="dropdown-item" href="/decore/logout.php"><i class="fa fa-sign-out-alt me-2"></i>Logout</a></li>
+      <li><a class="dropdown-item" href="/decor/logout.php"><i class="fa fa-sign-out-alt me-2"></i>Logout</a></li>
     </ul>
   </div>
 </header>

@@ -12,11 +12,27 @@ $selected_client_id = $_SESSION['selected_client_id'] ?? null;
 $selected_client = null;
 
 if ($selected_client_id) {
-  $stmt = $conn->prepare("SELECT * FROM clients WHERE id = ?");
-  $stmt->bind_param("i", $selected_client_id);
+  // Get company_id from session or quotation
+  $client_company_id = null;
+  if (isset($_SESSION['selected_company_id'])) {
+    $client_company_id = (int)$_SESSION['selected_company_id'];
+  } elseif (isset($_GET['quotation_id'])) {
+    $stmt = $conn->prepare("SELECT company_id FROM quotations WHERE id = ?");
+    $stmt->bind_param("i", $_GET['quotation_id']);
+    $stmt->execute();
+    $result = $stmt->get_result();
+    $row = $result->fetch_assoc();
+    $client_company_id = $row ? (int)$row['company_id'] : null;
+    $stmt->close();
+  }
+  
+  if ($client_company_id) {
+    $stmt = $conn->prepare("SELECT * FROM clients WHERE id = ? AND company_id = ?");
+    $stmt->bind_param("ii", $selected_client_id, $client_company_id);
   $stmt->execute();
   $selected_client = $stmt->get_result()->fetch_assoc();
   $stmt->close();
+  }
 }
 // if (!isset($_SESSION['admin'])) {
 //     header("Location: login.php");
@@ -124,14 +140,65 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $total_amount = (float)$_POST['total_amount'];
     $notes = $conn->real_escape_string($_POST['notes'] ?? '');
     $terms = $conn->real_escape_string($_POST['terms'] ?? '');
-    $window_types = $conn->real_escape_string($_POST['window_types'] ?? '');
+    
+    // Collect unique window types from items and session calculations
+    $window_types_array = [];
+    
+    // Collect from POST items
+    if (isset($_POST['items']) && is_array($_POST['items'])) {
+      foreach ($_POST['items'] as $item) {
+        if (!empty($item['window_type']) && $item['window_type'] !== 'Quantity of Windows') {
+          $type = strtolower(trim($item['window_type']));
+          if (!empty($type)) {
+            $window_types_array[] = $type;
+          }
+        }
+      }
+    }
+    
+    // Collect from session quotation items (calculations)
+    if (isset($_SESSION['quotation_items']) && is_array($_SESSION['quotation_items'])) {
+      foreach ($_SESSION['quotation_items'] as $item) {
+        if (!empty($item['window_type'])) {
+          $type = strtolower(trim($item['window_type']));
+          if (!empty($type)) {
+            $window_types_array[] = $type;
+          }
+        }
+      }
+    }
+    
+    // Also check if window_types was explicitly provided (from button selection)
+    if (!empty($_POST['window_types'])) {
+      $explicit_types = explode(',', $_POST['window_types']);
+      foreach ($explicit_types as $type) {
+        $type = strtolower(trim($type));
+        if (!empty($type)) {
+          $window_types_array[] = $type;
+        }
+      }
+    }
+    
+    // Get unique window types (normalized to lowercase) and join them
+    $window_types = $conn->real_escape_string(implode(',', array_unique($window_types_array)));
 
     $conn->begin_transaction();
 
     try {
+      // Verify client belongs to company
+      $check_stmt = $conn->prepare("SELECT id FROM clients WHERE id = ? AND company_id = ?");
+      $check_stmt->bind_param("ii", $client_id, $company_id);
+      $check_stmt->execute();
+      $check_result = $check_stmt->get_result();
+      if ($check_result->num_rows === 0) {
+        throw new Exception("Client does not belong to selected company");
+      }
+      $check_stmt->close();
+      
       // Insert quotation
+      // Note: total_amount is decimal, so use 'd' not 's'
       $stmt = $conn->prepare("INSERT INTO quotations (company_id, client_id, quotation_number, date, total_amount, notes, terms, window_types) VALUES (?, ?, ?, ?, ?, ?, ?, ?)");
-      $stmt->bind_param("iissssss", $company_id, $client_id, $quotation_number, $date, $total_amount, $notes, $terms, $window_types);
+      $stmt->bind_param("iissdsss", $company_id, $client_id, $quotation_number, $date, $total_amount, $notes, $terms, $window_types);
 
       if (!$stmt->execute()) {
         throw new Exception("Failed to create quotation: " . $conn->error);
@@ -147,12 +214,48 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $area = isset($item['area']) ? (float)$item['area'] : NULL;
         $rate = isset($item['rate']) ? (float)$item['rate'] : NULL;
         $quantity = isset($item['quantity']) ? (float)$item['quantity'] : NULL;
-        $amount = (float)$item['amount'];
+        $amount = isset($item['amount']) ? (float)$item['amount'] : 0;
 
-        $stmt = $conn->prepare("INSERT INTO quotation_items 
-                                      (quotation_id, description, unit, area, rate_per_sft, amount, quantity) 
-                                      VALUES (?, ?, ?, ?, ?, ?, ?)");
-        $stmt->bind_param("isssddi", $quotation_id, $description, $unit, $area, $rate, $amount, $quantity);
+        // Get calculation_id and window details from session item if available
+        $calculation_id = isset($item['calculation_id']) ? (int)$item['calculation_id'] : NULL;
+        $window_type = isset($item['window_type']) ? $conn->real_escape_string($item['window_type']) : NULL;
+        $height = isset($item['height']) ? (float)$item['height'] : NULL;
+        $width = isset($item['width']) ? (float)$item['width'] : NULL;
+        
+        // Check if calculation_id column exists before including it
+        $columns = "quotation_id, description, unit, area, rate_per_sft, amount, quantity";
+        $values = "?, ?, ?, ?, ?, ?, ?";
+        $params = "isssddi";
+        $bind_params = [$quotation_id, $description, $unit, $area, $rate, $amount, $quantity];
+        
+        // Add optional fields if they exist in the item
+        if ($window_type !== NULL) {
+          $columns .= ", window_type";
+          $values .= ", ?";
+          $params .= "s";
+          $bind_params[] = $window_type;
+        }
+        if ($height !== NULL) {
+          $columns .= ", height";
+          $values .= ", ?";
+          $params .= "d";
+          $bind_params[] = $height;
+        }
+        if ($width !== NULL) {
+          $columns .= ", width";
+          $values .= ", ?";
+          $params .= "d";
+          $bind_params[] = $width;
+        }
+        if ($calculation_id !== NULL) {
+          $columns .= ", calculation_id";
+          $values .= ", ?";
+          $params .= "i";
+          $bind_params[] = $calculation_id;
+        }
+        
+        $stmt = $conn->prepare("INSERT INTO quotation_items ($columns) VALUES ($values)");
+        $stmt->bind_param($params, ...$bind_params);
 
         if (!$stmt->execute()) {
           throw new Exception("Failed to add items: " . $conn->error);
@@ -160,37 +263,213 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $stmt->close();
       }
 
-      // Update window_calculation_details with quotation_number for this session's calculations
+      // Insert window_calculation_details records for this session's calculations
       if (isset($_SESSION['quotation_items']) && !empty($_SESSION['quotation_items'])) {
         foreach ($_SESSION['quotation_items'] as $window_item) {
           if (isset($window_item['window_type'], $window_item['height'], $window_item['width'])) {
-            // Find matching calculations in window_calculation_details
-            $update_stmt = $conn->prepare("UPDATE window_calculation_details 
-                                                    SET quotation_number = ?,
-                                                        client_id = ?,
-                                                        company_id = ?
-                                                    WHERE window_type = ?
-                                                    AND height = ?
-                                                    AND width = ?
-                                                    AND quotation_number IS NULL
-                                                    ORDER BY created_at DESC
-                                                    LIMIT 1");
+            // Extract basic fields
+            $calc_client_id = $client_id; // Always use the quotation's client_id
+            $calc_company_id = $company_id; // Always use the quotation's company_id
+            $calc_window_type = $window_item['window_type'];
+            $calc_height = isset($window_item['height']) ? (float)$window_item['height'] : 0;
+            $calc_width = isset($window_item['width']) ? (float)$window_item['width'] : 0;
+            $calc_quantity = isset($window_item['quantity']) ? (int)$window_item['quantity'] : 1;
+            $calc_area = isset($window_item['area']) ? (float)$window_item['area'] : ($calc_height * $calc_width * $calc_quantity);
+            $calc_material_cost = isset($window_item['material_cost']) ? (float)$window_item['material_cost'] : 0;
+            $calc_hardware_cost = isset($window_item['hardware_cost']) ? (float)$window_item['hardware_cost'] : 0;
+            $calc_glass_cost = isset($window_item['glass_cost']) ? (float)$window_item['glass_cost'] : 0;
+            $calc_total_cost = isset($window_item['total_cost']) ? (float)$window_item['total_cost'] : (isset($window_item['amount']) ? (float)$window_item['amount'] : 0);
 
-            $update_stmt->bind_param(
-              "siisdd",
+            // Extract detailed material fields
+            $materials = isset($window_item['materials']) ? $window_item['materials'] : [];
+            $frame_length = isset($materials['frame']['length']) ? (float)$materials['frame']['length'] : NULL;
+            $frame_cost = isset($materials['frame']['cost']) ? (float)$materials['frame']['cost'] : NULL;
+            $sash_length = isset($materials['sash']['length']) ? (float)$materials['sash']['length'] : NULL;
+            $sash_cost = isset($materials['sash']['cost']) ? (float)$materials['sash']['cost'] : NULL;
+            $net_sash_length = isset($materials['net_sash']['length']) ? (float)$materials['net_sash']['length'] : NULL;
+            $net_sash_cost = isset($materials['net_sash']['cost']) ? (float)$materials['net_sash']['cost'] : NULL;
+            $beading_length = isset($materials['beading']['length']) ? (float)$materials['beading']['length'] : NULL;
+            $beading_cost = isset($materials['beading']['cost']) ? (float)$materials['beading']['cost'] : NULL;
+            $interlock_length = isset($materials['interlock']['length']) ? (float)$materials['interlock']['length'] : NULL;
+            $interlock_cost = isset($materials['interlock']['cost']) ? (float)$materials['interlock']['cost'] : NULL;
+            $steel_quantity = isset($materials['steel']['quantity']) ? (float)$materials['steel']['quantity'] : NULL;
+            $steel_cost = isset($materials['steel']['cost']) ? (float)$materials['steel']['cost'] : NULL;
+            $net_area = isset($materials['net']['area']) ? (float)$materials['net']['area'] : NULL;
+            $net_cost = isset($materials['net']['cost']) ? (float)$materials['net']['cost'] : NULL;
+            $net_rubber_quantity = isset($materials['net_rubber']['quantity']) ? (float)$materials['net_rubber']['quantity'] : NULL;
+            $net_rubber_cost = isset($materials['net_rubber']['cost']) ? (float)$materials['net_rubber']['cost'] : NULL;
+            $burshi_length = isset($materials['burshi']['length']) ? (float)$materials['burshi']['length'] : NULL;
+            $burshi_cost = isset($materials['burshi']['cost']) ? (float)$materials['burshi']['cost'] : NULL;
+
+            // Extract detailed hardware fields
+            $hardware_items = isset($window_item['hardware']['items']) ? $window_item['hardware']['items'] : [];
+            $hardware_costs = isset($window_item['hardware']['costs']) ? $window_item['hardware']['costs'] : [];
+            
+            $locks = isset($hardware_items['Locks']) ? (int)$hardware_items['Locks'] : NULL;
+            $locks_cost = isset($hardware_costs['Locks']) ? (float)$hardware_costs['Locks'] : NULL;
+            $dummy = isset($hardware_items['Dummy']) ? (int)$hardware_items['Dummy'] : NULL;
+            $dummy_cost = isset($hardware_costs['Dummy']) ? (float)$hardware_costs['Dummy'] : NULL;
+            $boofer = isset($hardware_items['Boofer']) ? (int)$hardware_items['Boofer'] : NULL;
+            $boofer_cost = isset($hardware_costs['Boofer']) ? (float)$hardware_costs['Boofer'] : NULL;
+            $stopper = isset($hardware_items['Stopper']) ? (int)$hardware_items['Stopper'] : NULL;
+            $stopper_cost = isset($hardware_costs['Stopper']) ? (float)$hardware_costs['Stopper'] : NULL;
+            $double_wheel = isset($hardware_items['Double Wheel']) ? (int)$hardware_items['Double Wheel'] : NULL;
+            $double_wheel_cost = isset($hardware_costs['Double Wheel']) ? (float)$hardware_costs['Double Wheel'] : NULL;
+            $net_wheel = isset($hardware_items['Net Wheel']) ? (int)$hardware_items['Net Wheel'] : NULL;
+            $net_wheel_cost = isset($hardware_costs['Net Wheel']) ? (float)$hardware_costs['Net Wheel'] : NULL;
+            $sada_screw = isset($hardware_items['Sada Screw']) ? (int)$hardware_items['Sada Screw'] : NULL;
+            $sada_screw_cost = isset($hardware_costs['Sada Screw']) ? (float)$hardware_costs['Sada Screw'] : NULL;
+            $fitting_screw = isset($hardware_items['Fitting Screw']) ? (int)$hardware_items['Fitting Screw'] : NULL;
+            $fitting_screw_cost = isset($hardware_costs['Fitting Screw']) ? (float)$hardware_costs['Fitting Screw'] : NULL;
+            $self_screw = isset($hardware_items['Self Screw']) ? (float)$hardware_items['Self Screw'] : NULL;
+            $self_screw_cost = isset($hardware_costs['Self Screw']) ? (float)$hardware_costs['Self Screw'] : NULL;
+            $rawal_plug = isset($hardware_items['Rawal Plug']) ? (int)$hardware_items['Rawal Plug'] : NULL;
+            $rawal_plug_cost = isset($hardware_costs['Rawal Plug']) ? (float)$hardware_costs['Rawal Plug'] : NULL;
+            $silicon_white = isset($hardware_items['Silicon White']) ? (int)$hardware_items['Silicon White'] : NULL;
+            $silicon_white_cost = isset($hardware_costs['Silicon White']) ? (float)$hardware_costs['Silicon White'] : NULL;
+            $hole_caps = isset($hardware_items['Hole Caps']) ? (int)$hardware_items['Hole Caps'] : NULL;
+            $hole_caps_cost = isset($hardware_costs['Hole Caps']) ? (float)$hardware_costs['Hole Caps'] : NULL;
+            $water_caps = isset($hardware_items['Water Caps']) ? (int)$hardware_items['Water Caps'] : NULL;
+            $water_caps_cost = isset($hardware_costs['Water Caps']) ? (float)$hardware_costs['Water Caps'] : NULL;
+
+            // Insert new calculation record into window_calculation_details with all detailed fields
+            // 57 columns total
+            $insert_calc_stmt = $conn->prepare("INSERT INTO window_calculation_details (
+                client_id, company_id, window_type, quotation_id, quotation_number,
+                height, width, quantity, total_area,
+                frame_length, sash_length, net_sash_length, beading_length, interlock_length,
+                steel_quantity, net_area, net_rubber_quantity, burshi_length,
+                locks, dummy, boofer, stopper, double_wheel, net_wheel,
+                sada_screw, fitting_screw, self_screw, rawal_plug,
+                silicon_white, hole_caps, water_caps,
+                material_cost, hardware_cost, glass_cost, total_cost,
+                frame_cost, sash_cost, net_sash_cost, beading_cost, interlock_cost,
+                steel_cost, net_cost, net_rubber_cost, burshi_cost,
+                locks_cost, dummy_cost, boofer_cost, stopper_cost,
+                double_wheel_cost, net_wheel_cost, sada_screw_cost, fitting_screw_cost,
+                self_screw_cost, rawal_plug_cost, silicon_white_cost, hole_caps_cost, water_caps_cost
+            ) VALUES (
+                ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+                ?, ?, ?, ?, ?, ?, ?, ?, ?,
+                ?, ?, ?, ?, ?, ?, ?, ?, ?,
+                ?, ?, ?,
+                ?, ?, ?, ?,
+                ?, ?, ?, ?, ?,
+                ?, ?, ?, ?,
+                ?, ?, ?, ?,
+                ?, ?, ?, ?,
+                ?, ?, ?, ?, ?
+            )");
+
+            // Build type string: i=int, s=string, d=double
+            // 57 parameters total: 16 int, 2 string, 39 double
+            $type_string = "iisisd" . // client_id(i), company_id(i), window_type(s), quotation_id(i), quotation_number(s), height(d)
+                          "di" . // width(d), quantity(i)
+                          "dddddddddd" . // total_area(d), frame_length(d), sash_length(d), net_sash_length(d), beading_length(d), interlock_length(d), steel_quantity(d), net_area(d), net_rubber_quantity(d), burshi_length(d)
+                          "iiiiiiiiiiii" . // locks(i), dummy(i), boofer(i), stopper(i), double_wheel(i), net_wheel(i), sada_screw(i), fitting_screw(i), rawal_plug(i), silicon_white(i), hole_caps(i), water_caps(i)
+                          "d" . // self_screw(d)
+                          "dddd" . // material_cost(d), hardware_cost(d), glass_cost(d), total_cost(d)
+                          "ddddddddd" . // frame_cost(d), sash_cost(d), net_sash_cost(d), beading_cost(d), interlock_cost(d), steel_cost(d), net_cost(d), net_rubber_cost(d), burshi_cost(d)
+                          "ddddddddddddd"; // locks_cost(d), dummy_cost(d), boofer_cost(d), stopper_cost(d), double_wheel_cost(d), net_wheel_cost(d), sada_screw_cost(d), fitting_screw_cost(d), self_screw_cost(d), rawal_plug_cost(d), silicon_white_cost(d), hole_caps_cost(d), water_caps_cost(d)
+            
+            $insert_calc_stmt->bind_param(
+              $type_string,
+              $calc_client_id,
+              $calc_company_id,
+              $calc_window_type,
+              $quotation_id,
               $quotation_number,
-              $client_id,
-              $company_id,
-              $window_item['window_type'],
-              $window_item['height'],
-              $window_item['width']
+              $calc_height,
+              $calc_width,
+              $calc_quantity,
+              $calc_area,
+              $frame_length,
+              $sash_length,
+              $net_sash_length,
+              $beading_length,
+              $interlock_length,
+              $steel_quantity,
+              $net_area,
+              $net_rubber_quantity,
+              $burshi_length,
+              $locks,
+              $dummy,
+              $boofer,
+              $stopper,
+              $double_wheel,
+              $net_wheel,
+              $sada_screw,
+              $fitting_screw,
+              $self_screw,
+              $rawal_plug,
+              $silicon_white,
+              $hole_caps,
+              $water_caps,
+              $calc_material_cost,
+              $calc_hardware_cost,
+              $calc_glass_cost,
+              $calc_total_cost,
+              $frame_cost,
+              $sash_cost,
+              $net_sash_cost,
+              $beading_cost,
+              $interlock_cost,
+              $steel_cost,
+              $net_cost,
+              $net_rubber_cost,
+              $burshi_cost,
+              $locks_cost,
+              $dummy_cost,
+              $boofer_cost,
+              $stopper_cost,
+              $double_wheel_cost,
+              $net_wheel_cost,
+              $sada_screw_cost,
+              $fitting_screw_cost,
+              $self_screw_cost,
+              $rawal_plug_cost,
+              $silicon_white_cost,
+              $hole_caps_cost,
+              $water_caps_cost
             );
 
-            if (!$update_stmt->execute()) {
-              throw new Exception("Failed to update window calculations: " . $conn->error);
+            if (!$insert_calc_stmt->execute()) {
+              throw new Exception("Failed to insert window calculation: " . $conn->error);
             }
-            $update_stmt->close();
+            $insert_calc_stmt->close();
           }
+        }
+      }
+
+      // If window_types is still empty, get from calculations that were just saved
+      if (empty($window_types) && $quotation_id) {
+        $calc_types_query = $conn->prepare("
+          SELECT DISTINCT window_type 
+          FROM window_calculation_details 
+          WHERE quotation_id = ?
+          AND window_type IS NOT NULL AND window_type != ''
+        ");
+        $calc_types_query->bind_param("i", $quotation_id);
+        $calc_types_query->execute();
+        $calc_types_result = $calc_types_query->get_result();
+        
+        $calc_window_types = [];
+        while ($row = $calc_types_result->fetch_assoc()) {
+          if (!empty($row['window_type'])) {
+            $calc_window_types[] = strtolower(trim($row['window_type']));
+          }
+        }
+        $calc_types_query->close();
+        
+        if (!empty($calc_window_types)) {
+          $unique_calc_types = array_unique($calc_window_types);
+          $window_types_string = implode(',', $unique_calc_types);
+          
+          // Update the quotation with window types from calculations
+          $update_window_types = $conn->prepare("UPDATE quotations SET window_types = ? WHERE id = ?");
+          $update_window_types->bind_param("si", $window_types_string, $quotation_id);
+          $update_window_types->execute();
+          $update_window_types->close();
         }
       }
 
@@ -236,6 +515,56 @@ $result = $stmt->get_result();
 $company = $result->fetch_assoc();
 $stmt->close();
 
+// Function to format window type for display
+function formatWindowType($type) {
+    if (empty($type)) return '';
+    
+    $type = trim($type);
+    $type = strtolower($type);
+    
+    // Map common window type abbreviations to formatted names
+    $typeMap = [
+        '2psl' => '2PSL',
+        '3psl' => '3PSL',
+        'fix' => 'Fix',
+        'fixed' => 'Fix',
+        'hungwindow' => 'Hung Window',
+        'tophung' => 'Top Hung',
+        'halfdoor' => 'Half Door',
+        'half_door' => 'Half Door',
+        'fulldoor' => 'Full Door',
+        'full_door' => 'Full Door',
+        'openable' => 'Openable',
+        'openable_door' => 'Openable Door',
+        'glassdoor' => 'Glass Door',
+        'glass_door' => 'Glass Door',
+    ];
+    
+    if (isset($typeMap[$type])) {
+        return $typeMap[$type];
+    }
+    
+    // Default: capitalize first letter, uppercase rest if it's an abbreviation
+    if (preg_match('/^\d+[a-z]+$/', $type)) {
+        // Pattern like "2psl" -> "2PSL"
+        return preg_replace_callback('/(\d+)([a-z]+)/', function($matches) {
+            return $matches[1] . strtoupper($matches[2]);
+        }, $type);
+    }
+    
+    // Otherwise, capitalize first letter
+    return ucfirst($type);
+}
+
+// Function to format window types string (comma-separated)
+function formatWindowTypes($windowTypesString) {
+    if (empty($windowTypesString)) return '';
+    
+    $types = explode(',', $windowTypesString);
+    $formatted = array_map('formatWindowType', $types);
+    return implode(', ', array_filter($formatted));
+}
+
 // ✅ Set selected client ID from GET or SESSION
 if (isset($_GET['client_id'])) {
   $selected_client_id = $_GET['client_id'];
@@ -254,7 +583,7 @@ if (!empty($selected_client_id)) {
   $stmt->close();
 }
 
-// Calculate totals from session
+// Calculate totals from session (will be overridden if viewing existing quotation)
 $total_area = array_reduce($_SESSION['quotation_items'] ?? [], function ($carry, $item) {
   return $carry + (($item['unit'] ?? '') === 'Sft' ? ($item['area'] ?? 0) : 0);
 }, 0);
@@ -279,12 +608,18 @@ $selected_client_id = $_SESSION['selected_client_id'] ?? '';
 // --- Single Quotation View Logic ---
 if (isset($_GET['quotation_id']) && is_numeric($_GET['quotation_id'])) {
   $qid = (int)$_GET['quotation_id'];
-  // Fetch quotation
-  $stmt = $conn->prepare("SELECT q.*, c.name AS client_name, c.phone AS client_phone, c.address AS client_address, co.name AS company_name FROM quotations q INNER JOIN clients c ON q.client_id = c.id INNER JOIN companies co ON q.company_id = co.id WHERE q.id = ?");
+  // Fetch quotation with proper company_id check
+  $stmt = $conn->prepare("SELECT q.*, c.name AS client_name, c.phone AS client_phone, c.address AS client_address, co.name AS company_name FROM quotations q INNER JOIN clients c ON q.client_id = c.id AND q.company_id = c.company_id INNER JOIN companies co ON q.company_id = co.id WHERE q.id = ?");
   $stmt->bind_param("i", $qid);
   $stmt->execute();
   $quotation = $stmt->get_result()->fetch_assoc();
   $stmt->close();
+  
+  // Verify company_id matches if set in session
+  if ($quotation && isset($_SESSION['selected_company_id']) && (int)$quotation['company_id'] !== (int)$_SESSION['selected_company_id']) {
+    // Company mismatch - redirect or show error
+    die("Error: Quotation does not belong to selected company.");
+  }
   // Fetch items
   $items = [];
   $stmt = $conn->prepare("SELECT * FROM quotation_items WHERE quotation_id = ?");
@@ -295,6 +630,50 @@ if (isset($_GET['quotation_id']) && is_numeric($_GET['quotation_id'])) {
     $items[] = $row;
   }
   $stmt->close();
+  
+  // Fetch calculation details for this quotation
+  $calculations = [];
+  if (!empty($quotation['quotation_number'])) {
+    $stmt = $conn->prepare("SELECT * FROM window_calculation_details WHERE quotation_id = ? OR quotation_number = ? ORDER BY id");
+    $stmt->bind_param("is", $qid, $quotation['quotation_number']);
+    $stmt->execute();
+    $result = $stmt->get_result();
+    while ($row = $result->fetch_assoc()) {
+      $calculations[] = $row;
+    }
+    $stmt->close();
+  }
+  
+  // Recalculate totals from database items for existing quotation
+  // Use quotation.total_amount as authoritative source, but also calculate from items for verification
+  $items_total = 0;
+  foreach ($items as $item) {
+    // Exclude "Quantity of Windows" row from total calculation (same as JavaScript)
+    if (isset($item['description']) && $item['description'] !== 'Quantity of Windows') {
+      $items_total += (float)($item['amount'] ?? 0);
+    }
+  }
+  
+  // Use quotation.total_amount as the authoritative total, but if it's 0 or missing, use calculated items_total
+  $final_total = (float)($quotation['total_amount'] ?? 0);
+  if ($final_total == 0 && $items_total > 0) {
+    $final_total = $items_total;
+  } elseif ($final_total == 0) {
+    $final_total = $items_total; // Fallback to calculated total
+  }
+  
+  // Recalculate other totals from database items
+  $total_area = 0;
+  $window_quantity = 0;
+  foreach ($items as $item) {
+    if (($item['unit'] ?? '') === 'Sft') {
+      $total_area += (float)($item['area'] ?? 0);
+    }
+    if (isset($item['window_type'])) {
+      $window_quantity += (float)($item['quantity'] ?? 0);
+    }
+  }
+  $window_rate = $total_area > 0 ? $final_total / $total_area : 0;
   // Use the same print layout as index.php?page=quotation
 ?>
   <!DOCTYPE html>
@@ -306,7 +685,7 @@ if (isset($_GET['quotation_id']) && is_numeric($_GET['quotation_id'])) {
     <title>Quotation Report</title>
     <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css">
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.0.0/css/all.min.css" />
-    <link rel="icon" type="image/x-icon" href="./logo/mod.jpg">
+    <link rel="icon" type="image/x-icon" href="../logo/mod.jpg">
     <style>
       body {
         font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
@@ -415,7 +794,7 @@ if (isset($_GET['quotation_id']) && is_numeric($_GET['quotation_id'])) {
     <div class="quotation-container">
       <button class="print-btn btn btn-primary" onclick="window.print()"><i class="fas fa-print"></i> Print</button>
       <div class="quotation-header">
-        <img src="../logo/mod.jpg" alt="Company Logo" class="quotation-logo" />
+        <img src="../logo/mod.jpg" alt="Company Logo" class="quotation-logo" onerror="this.style.display='none';" />
         <div class="quotation-title">MODERN WINDOWS & DOORS</div>
         <div class="quotation-meta"><?= htmlspecialchars($quotation['quotation_number']) ?> &nbsp; | &nbsp; <?= date('d/M/Y', strtotime($quotation['date'])) ?></div>
         <div style="font-size: 24px; letter-spacing: 5px; color: #2c3e50;">QUOTATION</div>
@@ -428,6 +807,39 @@ if (isset($_GET['quotation_id']) && is_numeric($_GET['quotation_id'])) {
         </div>
         <div class="company-info">
           <div><strong>Company:</strong> <?= htmlspecialchars($quotation['company_name']) ?></div>
+          <?php 
+          // Get window types from calculations (source of truth)
+          $windowTypesFromCalcs = [];
+          if (isset($calculations) && is_array($calculations)) {
+            foreach ($calculations as $calc) {
+              if (!empty($calc['window_type'])) {
+                $windowTypesFromCalcs[] = strtolower(trim($calc['window_type']));
+              }
+            }
+          }
+          // If no calculations, try to get from items
+          if (empty($windowTypesFromCalcs)) {
+            foreach ($items as $item) {
+              if (!empty($item['window_type']) && $item['window_type'] !== 'Quantity of Windows') {
+                $windowTypesFromCalcs[] = strtolower(trim($item['window_type']));
+              }
+            }
+          }
+          // Fallback to stored window_types if still empty
+          if (empty($windowTypesFromCalcs) && !empty($quotation['window_types'])) {
+            $storedTypes = explode(',', $quotation['window_types']);
+            foreach ($storedTypes as $type) {
+              $type = strtolower(trim($type));
+              if (!empty($type)) {
+                $windowTypesFromCalcs[] = $type;
+              }
+            }
+          }
+          if (!empty($windowTypesFromCalcs)) {
+            $uniqueTypes = array_unique($windowTypesFromCalcs);
+            echo '<div><strong>Window Types:</strong> ' . htmlspecialchars(formatWindowTypes(implode(',', $uniqueTypes))) . '</div>';
+          }
+          ?>
         </div>
       </div>
       <table class="quotation-table">
@@ -471,6 +883,19 @@ if (isset($_GET['quotation_id']) && is_numeric($_GET['quotation_id'])) {
       </table>
       <div class="text-right"><strong>Total: Rs <?= number_format((float)$quotation['total_amount'], 2, '.', '') ?></strong></div>
       <div class="terms-conditions">
+        <?php if (!empty($quotation['terms'])): ?>
+          <?php
+          // Process terms: convert escape sequences to proper formatting
+          $terms = $quotation['terms'];
+          // Remove escaped quotes and backslashes
+          $terms = stripslashes($terms);
+          // Convert literal \r\n to actual newlines
+          $terms = str_replace(['\\r\\n', '\\n', '\\r'], "\n", $terms);
+          // Convert actual newlines to <br> for HTML display
+          $terms = nl2br(htmlspecialchars($terms, ENT_QUOTES, 'UTF-8'));
+          echo $terms;
+          ?>
+        <?php else: ?>
         <strong>Terms & Conditions:</strong><br>
         <u>Payment Terms:</u><br>
         - Advance: 80%<br>
@@ -482,6 +907,7 @@ if (isset($_GET['quotation_id']) && is_numeric($_GET['quotation_id'])) {
         3. Gaps up to 5mm will be sealed with silicone by the company; larger gaps are the client's responsibility.<br>
         4. Provision of electricity and scaffolding is the client's responsibility.<br>
         5. Quoted prices are valid for 10 days from the date of this quotation.
+        <?php endif; ?>
       </div>
     </div>
   </body>
@@ -1081,7 +1507,7 @@ if (isset($_GET['quotation_id']) && is_numeric($_GET['quotation_id'])) {
 
           <div class="quotation-container">
             <div class="quotation-header">
-              <img src="logo/mod.jpg" alt="Company Logo" class="quotation-logo" />
+        <img src="../logo/mod.jpg" alt="Company Logo" class="quotation-logo" onerror="this.style.display='none';" />
               <div class="quotation-title">MODERN WINDOWS & DOORS</div>
               <div class="quotation-meta">QP-<?= date('YmdHis') ?> &nbsp; | &nbsp; <?= date('d/M/Y') ?></div>
               <div class="mt-3" style="font-size: 24px; letter-spacing: 5px; color: #2c3e50;">QUOTATION</div>
@@ -1335,7 +1761,19 @@ if (isset($_GET['quotation_id']) && is_numeric($_GET['quotation_id'])) {
                   ?>
                       <tr>
                         <td><b><?= $rowOffset + $i ?></b></td>
-                        <td><input type="text" class="form-control form-control-sm no-print" name="items[<?= $rowOffset + $i ?>][window_type]" value="<?= htmlspecialchars($item['window_type'] ?? '') ?>" required><b><span class="print-only">Window: <?= htmlspecialchars($item['window_type'] ?? '') ?></span></b></td>
+                        <td>
+                          <input type="text" class="form-control form-control-sm no-print" name="items[<?= $rowOffset + $i ?>][window_type]" value="<?= htmlspecialchars($item['window_type'] ?? '') ?>" required>
+                          <b><span class="print-only">Window: <?= htmlspecialchars(formatWindowType($item['window_type'] ?? '')) ?></span></b>
+                          <?php if (isset($item['calculation_id'])): ?>
+                            <input type="hidden" name="items[<?= $rowOffset + $i ?>][calculation_id]" value="<?= (int)$item['calculation_id'] ?>">
+                          <?php endif; ?>
+                          <?php if (isset($item['height'])): ?>
+                            <input type="hidden" name="items[<?= $rowOffset + $i ?>][height]" value="<?= (float)$item['height'] ?>">
+                          <?php endif; ?>
+                          <?php if (isset($item['width'])): ?>
+                            <input type="hidden" name="items[<?= $rowOffset + $i ?>][width]" value="<?= (float)$item['width'] ?>">
+                          <?php endif; ?>
+                        </td>
                         <td><b><?= htmlspecialchars($item['unit'] ?? 'Sft') ?></b></td>
                         <td><b><?= isset($item['area']) ? number_format($item['area'], 2, '.', '') : '' ?></b></td>
                         <td><b><?= isset($item['quantity']) ? number_format($item['quantity'], 2, '.', '') : '' ?></b></td>
@@ -1432,7 +1870,7 @@ if (isset($_GET['quotation_id']) && is_numeric($_GET['quotation_id'])) {
                     <div class="col-md-6 mb-3">
                       <div class="card">
                         <div class="card-header">
-                          <h6 class="mb-0"><?= htmlspecialchars($item['window_type']) ?></h6>
+                          <h6 class="mb-0"><?= htmlspecialchars(formatWindowType($item['window_type'] ?? '')) ?></h6>
                         </div>
                         <div class="card-body">
                           <div class="row">
@@ -1504,6 +1942,19 @@ General Conditions:
 4. Provision of electricity and scaffolding is the client's responsibility.
 5. Quoted prices are valid for 10 days from the date of this quotation.</textarea>
                   <div class="print-only">
+                    <?php if (!empty($quotation['terms'] ?? '')): ?>
+                      <?php
+                      // Process terms: convert escape sequences to proper formatting
+                      $print_terms = $quotation['terms'];
+                      // Remove escaped quotes and backslashes
+                      $print_terms = stripslashes($print_terms);
+                      // Convert literal \r\n to actual newlines
+                      $print_terms = str_replace(['\\r\\n', '\\n', '\\r'], "\n", $print_terms);
+                      // Convert actual newlines to <br> for HTML display
+                      $print_terms = nl2br(htmlspecialchars($print_terms, ENT_QUOTES, 'UTF-8'));
+                      echo $print_terms;
+                      ?>
+                    <?php else: ?>
                     <strong>Terms & Conditions:</strong><br>
                     <u>Payment Terms:</u><br>
                     - Advance: 80%<br>
@@ -1515,6 +1966,7 @@ General Conditions:
                     3. Gaps up to 5mm will be sealed with silicone by the company; larger gaps are the client's responsibility.<br>
                     4. Provision of electricity and scaffolding is the client's responsibility.<br>
                     5. Quoted prices are valid for 10 days from the date of this quotation.
+                    <?php endif; ?>
                   </div>
                 </div>
                 <div class="mt-4 no-print">
@@ -1781,24 +2233,64 @@ General Conditions:
         let total = 0;
         document.querySelectorAll('.amount-field').forEach(input => {
           const row = input.closest('tr');
-          const description = row.querySelector('input[name*="description"]');
-          if (!description || description.value !== 'Quantity of Windows') {
-            total += parseFloat(input.value) || 0;
+          if (!row) return;
+          
+          // Check for description field (could be in different input types)
+          const description = row.querySelector('input[name*="description"]') || 
+                             row.querySelector('input[name*="window_type"]') ||
+                             row.querySelector('td:nth-child(2) input');
+          
+          // Exclude "Quantity of Windows" row from total
+          const descriptionValue = description ? description.value : '';
+          if (descriptionValue !== 'Quantity of Windows') {
+            const amount = parseFloat(input.value) || 0;
+            total += amount;
           }
         });
-        document.getElementById('quotationTotal').textContent = total.toFixed(2);
-        document.getElementById('totalAmountInput').value = total.toFixed(2);
+        
+        // Update display and hidden input
+        const totalElement = document.getElementById('quotationTotal');
+        const totalInput = document.getElementById('totalAmountInput');
+        if (totalElement) {
+          totalElement.textContent = total.toFixed(2);
+        }
+        if (totalInput) {
+          totalInput.value = total.toFixed(2);
+      }
       }
 
+      // Setup rate field calculations
       document.querySelectorAll('.rate-field').forEach(rateInput => {
-        const row = rateInput.closest('tr');
+        rateInput.addEventListener('input', function() {
+          const row = this.closest('tr');
+          if (!row) return;
+          
         const areaInput = row.querySelector('input[name*="area"]');
         const amountInput = row.querySelector('input[name*="amount"]');
+          
+          if (areaInput && amountInput) {
         const areaVal = parseFloat(areaInput.value) || 0;
-        const rateVal = parseFloat(rateInput.value) || 0;
-        amountInput.value = (areaVal * rateVal).toFixed(2);
+            const rateVal = parseFloat(this.value) || 0;
+            const calculatedAmount = (areaVal * rateVal).toFixed(2);
+            amountInput.value = calculatedAmount;
+            // Update print display
+            const printSpan = amountInput.parentElement.querySelector('.print-only');
+            if (printSpan) {
+              printSpan.textContent = calculatedAmount;
+            }
+            calculateTotal();
+          }
+        });
+      });
+      
+      // Setup amount field changes to recalculate total
+      document.querySelectorAll('.amount-field').forEach(amountInput => {
+        amountInput.addEventListener('input', function() {
+          calculateTotal();
+      });
       });
 
+      // Initial calculation
       calculateTotal();
 
       const windowTypesInput = document.getElementById('windowTypesInput');

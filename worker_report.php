@@ -1,6 +1,48 @@
 <?php
 require_once 'db.php';
 
+// Function to format window type for display
+function formatWindowType($type) {
+    if (empty($type)) return '';
+    
+    $type = trim($type);
+    $type = strtolower($type);
+    
+    // Map common window type abbreviations to formatted names
+    $typeMap = [
+        '2psl' => '2PSL',
+        '3psl' => '3PSL',
+        'fix' => 'Fix',
+        'fixed' => 'Fix',
+        'hungwindow' => 'Hung Window',
+        'tophung' => 'Top Hung',
+        'halfdoor' => 'Half Door',
+        'half_door' => 'Half Door',
+        'fulldoor' => 'Full Door',
+        'full_door' => 'Full Door',
+        'openable' => 'Openable',
+        'openable_door' => 'Openable Door',
+        'glassdoor' => 'Glass Door',
+        'glass_door' => 'Glass Door',
+        'glass' => 'Glass Door',
+    ];
+    
+    if (isset($typeMap[$type])) {
+        return $typeMap[$type];
+    }
+    
+    // Default: capitalize first letter, uppercase rest if it's an abbreviation
+    if (preg_match('/^\d+[a-z]+$/', $type)) {
+        // Pattern like "2psl" -> "2PSL"
+        return preg_replace_callback('/(\d+)([a-z]+)/', function($matches) {
+            return $matches[1] . strtoupper($matches[2]);
+        }, $type);
+    }
+    
+    // Otherwise, capitalize first letter
+    return ucfirst($type);
+}
+
 // Get parameters from URL
 $quotation_number = isset($_GET['quotation_number']) ? $_GET['quotation_number'] : '';
 $client_id = isset($_GET['client_id']) ? max(0, (int)$_GET['client_id']) : 0;
@@ -388,15 +430,27 @@ if (!empty($calculations)) {
                 <div class="window-gallery">
                     <?php foreach ($window_types as $type): 
                         $type = trim($type);
-                        if (isset($windowTypeImages[$type])) {
-                            $window = $windowTypeImages[$type];
+                        $typeLower = strtolower($type);
+                        $displayLabel = formatWindowType($type);
+                        $imagePath = "Pages/image/default.png";
+                        
+                        if (isset($windowTypeImages[$typeLower])) {
+                            $window = $windowTypeImages[$typeLower];
                             $imagePath = file_exists($window['img']) ? $window['img'] : "Pages/image/default.png";
+                            $displayLabel = $window['label']; // Use formatted label from array
+                        } else {
+                            // Try to find image by type
+                            $possibleImagePath = "Pages/image/{$typeLower}.png";
+                            if (file_exists($possibleImagePath)) {
+                                $imagePath = $possibleImagePath;
+                            }
+                        }
                     ?>
                     <div class="window-item">
-                        <img src="<?= htmlspecialchars($imagePath) ?>" class="window-img" alt="<?= htmlspecialchars($window['label']) ?>">
-                        <div class="window-label"><?= htmlspecialchars($window['label']) ?></div>
+                        <img src="<?= htmlspecialchars($imagePath) ?>" class="window-img" alt="<?= htmlspecialchars($displayLabel) ?>">
+                        <div class="window-label"><?= htmlspecialchars($displayLabel) ?></div>
                     </div>
-                    <?php } endforeach; ?>
+                    <?php endforeach; ?>
                 </div>
             <?php endif; ?>
             

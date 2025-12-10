@@ -6,13 +6,35 @@ require_once '../db.php';
 $action = isset($_POST['action']) ? $_POST['action'] : '';
 $response = ['status' => 'error', 'message' => 'Invalid request'];
 
+// Get company_id from session
+$company_id = isset($_SESSION['selected_company_id']) ? (int)$_SESSION['selected_company_id'] : null;
+if (!$company_id && isset($_POST['company_id'])) {
+    $company_id = (int)$_POST['company_id'];
+}
+
 switch ($action) {
     case 'get_suppliers':
         $suppliers = [];
+        // Check if suppliers table has company_id column
+        $check_column = $conn->query("SHOW COLUMNS FROM suppliers LIKE 'company_id'");
+        $has_company_id = $check_column && $check_column->num_rows > 0;
+        
+        if ($has_company_id && $company_id) {
+            $stmt = $conn->prepare("SELECT supplier_id, name, phone FROM suppliers WHERE company_id = ? ORDER BY name ASC");
+            $stmt->bind_param('i', $company_id);
+            $stmt->execute();
+            $result = $stmt->get_result();
+            while ($row = $result->fetch_assoc()) {
+                $suppliers[] = $row;
+            }
+            $stmt->close();
+        } else {
+            // Fallback: get all suppliers if company_id column doesn't exist
         $result = $conn->query("SELECT supplier_id, name, phone FROM suppliers ORDER BY name ASC");
         if ($result && $result->num_rows > 0) {
             while ($row = $result->fetch_assoc()) {
                 $suppliers[] = $row;
+                }
             }
         }
         $response = [
@@ -24,8 +46,23 @@ switch ($action) {
     case 'get_invoice_no':
         // Generate dynamic invoice number (year + sequential number)
         $current_year = date('Y');
+        
+        // Check if purchases table has company_id column
+        $check_column = $conn->query("SHOW COLUMNS FROM purchases LIKE 'company_id'");
+        $has_company_id = $check_column && $check_column->num_rows > 0;
+        
+        if ($has_company_id && $company_id) {
+            $stmt = $conn->prepare("SELECT MAX(invoice_no) as last_invoice FROM purchases WHERE invoice_no LIKE ? AND company_id = ?");
+            $pattern = "INV-$current_year-%";
+            $stmt->bind_param('si', $pattern, $company_id);
+            $stmt->execute();
+            $result = $stmt->get_result();
+            $last_invoice = $result->fetch_assoc()['last_invoice'];
+            $stmt->close();
+        } else {
         $result = $conn->query("SELECT MAX(invoice_no) as last_invoice FROM purchases WHERE invoice_no LIKE 'INV-$current_year-%'");
         $last_invoice = $result->fetch_assoc()['last_invoice'];
+        }
         
         if ($last_invoice) {
             $last_number = intval(substr($last_invoice, -3));
@@ -59,9 +96,18 @@ switch ($action) {
 
         $conn->begin_transaction();
         try {
+            // Check if purchases table has company_id column
+            $check_column = $conn->query("SHOW COLUMNS FROM purchases LIKE 'company_id'");
+            $has_company_id = $check_column && $check_column->num_rows > 0;
+            
             // Insert into purchases
+            if ($has_company_id && $company_id) {
+                $stmt = $conn->prepare("INSERT INTO purchases (invoice_no, supplier_id, purchase_date, total_amount, paid_amount, due_amount, company_id) VALUES (?, ?, ?, ?, ?, ?, ?)");
+                $stmt->bind_param('sissddi', $invoice_no, $supplier_id, $purchase_date, $total_amount, $paid_amount, $due_amount, $company_id);
+            } else {
             $stmt = $conn->prepare("INSERT INTO purchases (invoice_no, supplier_id, purchase_date, total_amount, paid_amount, due_amount) VALUES (?, ?, ?, ?, ?, ?)");
             $stmt->bind_param('sissdd', $invoice_no, $supplier_id, $purchase_date, $total_amount, $paid_amount, $due_amount);
+            }
             if (!$stmt->execute()) throw new Exception('Failed to save purchase.');
             $purchase_id = $stmt->insert_id;
             $stmt->close();
@@ -101,8 +147,18 @@ switch ($action) {
             
             // Generate next invoice number for immediate reuse
             $current_year = date('Y');
+            if ($has_company_id && $company_id) {
+                $stmt = $conn->prepare("SELECT MAX(invoice_no) as last_invoice FROM purchases WHERE invoice_no LIKE ? AND company_id = ?");
+                $pattern = "INV-$current_year-%";
+                $stmt->bind_param('si', $pattern, $company_id);
+                $stmt->execute();
+                $result = $stmt->get_result();
+                $last_invoice = $result->fetch_assoc()['last_invoice'];
+                $stmt->close();
+            } else {
             $result = $conn->query("SELECT MAX(invoice_no) as last_invoice FROM purchases WHERE invoice_no LIKE 'INV-$current_year-%'");
             $last_invoice = $result->fetch_assoc()['last_invoice'];
+            }
             $last_number = intval(substr($last_invoice, -3));
             $next_invoice = "INV-$current_year-" . str_pad($last_number + 1, 3, '0', STR_PAD_LEFT);
             
@@ -120,6 +176,42 @@ switch ($action) {
         
     case 'get_purchases':
         $purchases = [];
+        
+        // Check if purchases table has company_id column
+        $check_column = $conn->query("SHOW COLUMNS FROM purchases LIKE 'company_id'");
+        $has_company_id = $check_column && $check_column->num_rows > 0;
+        
+        // Check if suppliers table has company_id column
+        $check_supplier_column = $conn->query("SHOW COLUMNS FROM suppliers LIKE 'company_id'");
+        $supplier_has_company_id = $check_supplier_column && $check_supplier_column->num_rows > 0;
+        
+        if ($has_company_id && $company_id) {
+            if ($supplier_has_company_id) {
+                $stmt = $conn->prepare("SELECT p.purchase_id, p.invoice_no, s.name AS supplier, p.purchase_date, p.total_amount, p.paid_amount, p.due_amount 
+                        FROM purchases p 
+                        JOIN suppliers s ON p.supplier_id = s.supplier_id AND p.company_id = s.company_id
+                        WHERE p.company_id = ?
+                        ORDER BY p.purchase_date DESC, p.purchase_id DESC");
+            } else {
+                $stmt = $conn->prepare("SELECT p.purchase_id, p.invoice_no, s.name AS supplier, p.purchase_date, p.total_amount, p.paid_amount, p.due_amount 
+                        FROM purchases p 
+                        JOIN suppliers s ON p.supplier_id = s.supplier_id
+                        WHERE p.company_id = ?
+                        ORDER BY p.purchase_date DESC, p.purchase_id DESC");
+            }
+            $stmt->bind_param('i', $company_id);
+            $stmt->execute();
+            $result = $stmt->get_result();
+            while ($row = $result->fetch_assoc()) {
+                $row['purchase_date'] = date('d M Y', strtotime($row['purchase_date']));
+                $row['total_amount'] = number_format($row['total_amount'], 2);
+                $row['paid_amount'] = number_format($row['paid_amount'], 2);
+                $row['due_amount'] = number_format($row['due_amount'], 2);
+                $purchases[] = $row;
+            }
+            $stmt->close();
+        } else {
+            // Fallback: get all purchases if company_id column doesn't exist
         $sql = "SELECT p.purchase_id, p.invoice_no, s.name AS supplier, p.purchase_date, p.total_amount, p.paid_amount, p.due_amount 
                 FROM purchases p 
                 JOIN suppliers s ON p.supplier_id = s.supplier_id 
@@ -132,6 +224,7 @@ switch ($action) {
                 $row['paid_amount'] = number_format($row['paid_amount'], 2);
                 $row['due_amount'] = number_format($row['due_amount'], 2);
                 $purchases[] = $row;
+                }
             }
         }
         $response = [
@@ -147,15 +240,54 @@ switch ($action) {
             break;
         }
         
+        // Check if purchase belongs to company (if company_id column exists)
+        $check_column = $conn->query("SHOW COLUMNS FROM purchases LIKE 'company_id'");
+        $has_company_id = $check_column && $check_column->num_rows > 0;
+        
+        if ($has_company_id && $company_id) {
+            // Verify purchase belongs to company before deleting
+            $stmt = $conn->prepare("SELECT purchase_id FROM purchases WHERE purchase_id = ? AND company_id = ?");
+            $stmt->bind_param('ii', $purchase_id, $company_id);
+            $stmt->execute();
+            $result = $stmt->get_result();
+            if ($result->num_rows === 0) {
+                $stmt->close();
+                $response = ['status' => 'error', 'message' => 'Purchase not found or does not belong to selected company.'];
+                break;
+            }
+            $stmt->close();
+        }
+        
         $conn->begin_transaction();
         try {
+            // Delete from purchase_details first (foreign key constraint)
             $conn->query("DELETE FROM purchase_details WHERE purchase_id=$purchase_id");
+            
+            // Delete from supplier_ledger (related entries)
+            $conn->query("DELETE FROM supplier_ledger WHERE related_purchase_id=$purchase_id");
+            
+            // Delete from purchases table
             $conn->query("DELETE FROM purchases WHERE purchase_id=$purchase_id");
+            
             $conn->commit();
             $response = ['status' => 'success', 'message' => 'Purchase deleted successfully.'];
         } catch (Exception $e) {
             $conn->rollback();
-            $response = ['status' => 'error', 'message' => 'Failed to delete purchase.'];
+            $response = ['status' => 'error', 'message' => 'Failed to delete purchase: ' . $e->getMessage()];
+        }
+        break;
+        
+    case 'cleanup_ledger':
+        // Clean up orphaned ledger entries (entries without corresponding purchases)
+        $conn->begin_transaction();
+        try {
+            $result = $conn->query("DELETE FROM supplier_ledger WHERE related_purchase_id IS NOT NULL AND related_purchase_id NOT IN (SELECT purchase_id FROM purchases)");
+            $deleted_count = $conn->affected_rows;
+            $conn->commit();
+            $response = ['status' => 'success', 'message' => "Cleaned up $deleted_count orphaned ledger entries."];
+        } catch (Exception $e) {
+            $conn->rollback();
+            $response = ['status' => 'error', 'message' => 'Failed to cleanup ledger: ' . $e->getMessage()];
         }
         break;
         
@@ -166,13 +298,43 @@ switch ($action) {
             break;
         }
         
+        // Check if purchases/suppliers tables have company_id columns
+        $check_purchase_column = $conn->query("SHOW COLUMNS FROM purchases LIKE 'company_id'");
+        $purchase_has_company_id = $check_purchase_column && $check_purchase_column->num_rows > 0;
+        $check_supplier_column = $conn->query("SHOW COLUMNS FROM suppliers LIKE 'company_id'");
+        $supplier_has_company_id = $check_supplier_column && $check_supplier_column->num_rows > 0;
+        
         // Fetch purchase with supplier details
+        if ($purchase_has_company_id && $supplier_has_company_id && $company_id) {
+            $stmt = $conn->prepare("SELECT p.*, s.name AS supplier_name, s.phone AS supplier_phone, 
+                    s.address AS supplier_address, s.email AS supplier_email 
+                    FROM purchases p 
+                    JOIN suppliers s ON p.supplier_id = s.supplier_id AND p.company_id = s.company_id
+                    WHERE p.purchase_id = ? AND p.company_id = ?");
+            $stmt->bind_param('ii', $purchase_id, $company_id);
+            $stmt->execute();
+            $result = $stmt->get_result();
+            $purchase = $result->fetch_assoc();
+            $stmt->close();
+        } elseif ($purchase_has_company_id && $company_id) {
+            $stmt = $conn->prepare("SELECT p.*, s.name AS supplier_name, s.phone AS supplier_phone, 
+                    s.address AS supplier_address, s.email AS supplier_email 
+                    FROM purchases p 
+                    JOIN suppliers s ON p.supplier_id = s.supplier_id
+                    WHERE p.purchase_id = ? AND p.company_id = ?");
+            $stmt->bind_param('ii', $purchase_id, $company_id);
+            $stmt->execute();
+            $result = $stmt->get_result();
+            $purchase = $result->fetch_assoc();
+            $stmt->close();
+        } else {
         $sql = "SELECT p.*, s.name AS supplier_name, s.phone AS supplier_phone, 
                 s.address AS supplier_address, s.email AS supplier_email 
                 FROM purchases p 
                 JOIN suppliers s ON p.supplier_id = s.supplier_id 
                 WHERE p.purchase_id = $purchase_id";
         $purchase = $conn->query($sql)->fetch_assoc();
+        }
         
         if (!$purchase) {
             $response = ['status' => 'error', 'html' => '<div class="text-danger">Purchase not found.</div>'];
@@ -204,7 +366,7 @@ switch ($action) {
             <div class="d-flex align-items-center">
               <img src="logo/mod.jpg" alt="Logo" style="height:70px;width:auto;margin-right:18px;">
               <div>
-                <h2 class="mb-0" style="font-weight:700; color:#3498db;">Modern Home <span style='color:#222'>Decore</span></h2>
+                <h2 class="mb-0" style="font-weight:700; color:#3498db;">Modern Home <span style='color:#222'>Decor</span></h2>
                 <div style="font-size:16px; color:#888;">Purchase Invoice</div>
               </div>
             </div>

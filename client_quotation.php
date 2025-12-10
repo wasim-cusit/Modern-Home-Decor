@@ -5,6 +5,47 @@ ini_set('display_errors', 1);
 
 require_once(__DIR__ . '/db.php');
 
+// Function to format window type for display
+function formatWindowType($type) {
+    if (empty($type)) return '';
+    
+    $type = trim($type);
+    $type = strtolower($type);
+    
+    // Map common window type abbreviations to formatted names
+    $typeMap = [
+        '2psl' => '2PSL',
+        '3psl' => '3PSL',
+        'fix' => 'Fix',
+        'fixed' => 'Fix',
+        'hungwindow' => 'Hung Window',
+        'tophung' => 'Top Hung',
+        'halfdoor' => 'Half Door',
+        'half_door' => 'Half Door',
+        'fulldoor' => 'Full Door',
+        'full_door' => 'Full Door',
+        'openable' => 'Openable',
+        'openable_door' => 'Openable Door',
+        'glassdoor' => 'Glass Door',
+        'glass_door' => 'Glass Door',
+    ];
+    
+    if (isset($typeMap[$type])) {
+        return $typeMap[$type];
+    }
+    
+    // Default: capitalize first letter, uppercase rest if it's an abbreviation
+    if (preg_match('/^\d+[a-z]+$/', $type)) {
+        // Pattern like "2psl" -> "2PSL"
+        return preg_replace_callback('/(\d+)([a-z]+)/', function($matches) {
+            return $matches[1] . strtoupper($matches[2]);
+        }, $type);
+    }
+    
+    // Otherwise, capitalize first letter
+    return ucfirst($type);
+}
+
 if (!isset($_GET['client_id']) || !isset($_GET['company_id'])) {
     header("Location: view_quotation.php");
     exit();
@@ -456,12 +497,13 @@ $stmt->close();
                         $windowTypes = explode(',', $quotation['window_types']);
                         foreach ($windowTypes as $type): 
                             $type = trim($type);
-                            $imagePath = "Pages/image/{$type}.png";
+                            $typeLower = strtolower($type);
+                            $imagePath = "Pages/image/{$typeLower}.png";
                             $imagePath = file_exists($imagePath) ? $imagePath : "Pages/image/default.png";
                         ?>
                             <div class="window-image-container">
-                                <img src="<?= htmlspecialchars($imagePath) ?>" class="window-image" alt="<?= htmlspecialchars($type) ?>">
-                                <div class="window-label"><?= htmlspecialchars($type) ?></div>
+                                <img src="<?= htmlspecialchars($imagePath) ?>" class="window-image" alt="<?= htmlspecialchars(formatWindowType($type)) ?>">
+                                <div class="window-label"><?= htmlspecialchars(formatWindowType($type)) ?></div>
                             </div>
                         <?php endforeach; ?>
                     </div>
